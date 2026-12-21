@@ -17,8 +17,11 @@ MSS_TUNNEL="${MSS_TUNNEL:-1140}"
 MSS_DIRECT="${MSS_DIRECT:-1240}"    # empty to disable direct-path clamp
 TABLE="${TABLE:-51820}"
 NFT_TABLE="${NFT_TABLE:-openpak_pbr}"
-PREF_BASE="${PREF_BASE:-50}"
-PREF_DIRECT="${PREF_DIRECT:-100}"
+# Must be lower than the tunnel's auto rules (wg-quick/awg-quick normally add
+# lookup TABLE rules around pref 48/49), otherwise forwarded LAN traffic lands
+# in the tunnel and the console gets NAT type D (WARP/CGNAT).
+PREF_BASE="${PREF_BASE:-40}"
+PREF_DIRECT="${PREF_DIRECT:-45}"
 
 NFT="$(command -v nft || echo /usr/sbin/nft)"
 
@@ -58,6 +61,11 @@ start() {
   fi
   WAN_DEV="$(ip -4 route show default table main 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')"
   ip link set dev "$TUNNEL_IF" mtu "$TUNNEL_MTU" 2>/dev/null || true
+
+  # Drop legacy prefs left by older versions of this script (50/51 and 100).
+  for P in 50 51 100; do
+    ip rule del pref "$P" 2>/dev/null || true
+  done
 
   # Per-destination rule: TCP from the Switch to OpenPak goes to the tunnel table.
   PREF="$PREF_BASE"
