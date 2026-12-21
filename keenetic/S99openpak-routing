@@ -1,0 +1,24 @@
+#!/bin/sh
+# /opt/etc/init.d/S99openpak-routing
+# Entware init script: starts OpenPak routing rules at boot and on manual call.
+
+PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+SCRIPT=/opt/sbin/openpak-routing.sh
+
+case "$1" in
+	start)
+		[ -x "$SCRIPT" ] && "$SCRIPT" start
+		;;
+	stop)
+		[ -x "$SCRIPT" ] && "$SCRIPT" stop
+		;;
+	restart|reload)
+		[ -x "$SCRIPT" ] && "$SCRIPT" reload
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}" >&2
+		exit 2
+		;;
+esac
+
+exit 0

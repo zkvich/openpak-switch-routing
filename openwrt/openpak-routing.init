@@ -1,0 +1,33 @@
+#!/bin/sh /etc/rc.common
+# /etc/init.d/openpak-routing
+# OpenPak + Switch policy routing (OpenWrt procd/rc.common init script).
+
+START=99
+STOP=10
+USE_PROCD=0
+
+SCRIPT="/usr/share/openpak-routing/openpak-routing.sh"
+CONF="/etc/openpak-routing.conf"
+
+load_conf() {
+	[ -f "$CONF" ] && . "$CONF"
+}
+
+start() {
+	load_conf
+	"$SCRIPT" start
+}
+
+stop() {
+	"$SCRIPT" stop
+}
+
+reload() {
+	load_conf
+	"$SCRIPT" reload
+}
+
+restart() {
+	stop
+	start
+}

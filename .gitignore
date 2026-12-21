@@ -1,0 +1,7 @@
+# Private keys / real configs must never be committed
+*.conf
+!openwrt/openpak-routing.conf
+*.key
+*.pem
+*cookie*
+*.pcap

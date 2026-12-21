@@ -1,0 +1,461 @@
+# OpenPak Switch Routing
+
+Правила для роутера: трафик магазина OpenPak идёт через туннель, весь остальной трафик (игры, UDP, STUN, P2P) — напрямую через провайдера.
+
+## Что понадобится
+
+- Роутер OpenWrt 23.05+ (или GL.iNet) с SSH — основной рекомендуемый вариант.
+- Туннель: AmneziaWG либо WireGuard до вашего сервера/провайдера туннеля.
+- Switch с настроенным OpenPak.
+- Физический MTU WAN. Если провайдер/роутер даёт 1280 (часто у PPPoE/мобильного/DSLite), используйте `TUNNEL_MTU=1180`, `MSS_TUNNEL=1140`. При MTU 1500 — `TUNNEL_MTU=1400`, `MSS_TUNNEL=1360`.
+
+---
+
+## OpenWrt / GL.iNet
+
+### 1. Подключитесь к роутеру по SSH и определите интерфейсы
+
+```sh
+ssh root@192.168.1.1
+ip -4 addr show br-lan
+ip -4 route show default
+```
+
+Запомните:
+
+- имя LAN-интерфейса (обычно `br-lan`);
+- имя WAN-устройства из `ip route show default` (`eth0`, `eth1`, `pppoe-wan` и т.п.);
+- IP-адрес Switch (например, `192.168.1.50`).
+
+### 2. Пакеты
+
+```sh
+opkg update
+opkg install ip-full nftables
+opkg install amneziawg-tools kmod-amneziawg 2>/dev/null || opkg install amneziawg-go
+```
+
+Для обычного WireGuard вместо AmneziaWG:
+
+```sh
+opkg install wireguard-tools kmod-wireguard
+```
+
+В новых версиях OpenWrt (`apk`) команды аналогичные. BusyBox-версия `ip` не подойдёт — нужен `ip-full`.
+
+### 3. Поднимите туннель
+
+Создайте `/etc/amnezia/amneziawg/awg0.conf` (для WireGuard — `/etc/wireguard/wg0.conf` и замените `awg` на `wg`):
+
+```ini
+[Interface]
+PrivateKey = ВАШ_ПРИВАТНЫЙ_КЛЮЧ
+Address = 172.16.0.2/32
+MTU = 1180
+Table = off
+
+[Peer]
+PublicKey = ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА
+AllowedIPs = 0.0.0.0/0
+Endpoint = АДРЕС_СЕРВЕРА:ПОРТ
+PersistentKeepalive = 25
+```
+
+Обязательные параметры:
+
+- `MTU = 1180` (для WAN MTU 1280) — иначе после инкапсуляции пакеты не пролезают в WAN;
+- `Table = off` — туннель не должен прописывать маршрут по умолчанию в основную таблицу, маршрут для нужного трафика создаст скрипт;
+- `AllowedIPs = 0.0.0.0/0` — чтобы через туннель можно было выпустить любой адрес.
+
+Запуск и проверка:
+
+```sh
+awg-quick up awg0
+ip link show awg0
+awg show awg0
+ping -c 2 -I awg0 1.1.1.1
+```
+
+`awg show awg0` должен показать ненулевой `latest handshake`, `ping` — проходить. Если туннель не поднимается, сначала добейтесь handshake (ключи, Endpoint, фаервол провайдера).
+
+Чтобы туннель поднимался после перезагрузки, включите `awg-quick@awg0` (или добавьте `awg-quick up awg0` в `/etc/rc.local` до `exit 0`).
+
+### 4. Firewall
+
+В LuCI: **Network → Firewall → Zones → wan → Edit**:
+
+- в **Devices** добавьте `awg0` (или `wg0`);
+- включите **Masquerading**;
+- убедитесь, что **Forward** `lan → wan` разрешён (**Allow forward to destination zones: wan**).
+
+В **Network → Firewall → General settings** отключите **Software flow offloading** и **Hardware flow offloading** — иначе часть соединений может обходить правила.
+
+### 5. Скопируйте файлы
+
+С ПК (из папки репозитория):
+
+```sh
+scp openwrt/openpak-routing.sh openwrt/openpak-routing.conf openwrt/openpak-routing.init openwrt/99-openpak-routing root@192.168.1.1:/tmp/
+```
+
+На роутере:
+
+```sh
+mkdir -p /usr/share/openpak-routing
+cp /tmp/openpak-routing.sh   /usr/share/openpak-routing/openpak-routing.sh
+cp /tmp/openpak-routing.init /etc/init.d/openpak-routing
+cp /tmp/openpak-routing.conf /etc/openpak-routing.conf
+cp /tmp/99-openpak-routing   /etc/hotplug.d/iface/99-openpak-routing
+chmod +x /usr/share/openpak-routing/openpak-routing.sh \
+         /etc/init.d/openpak-routing \
+         /etc/hotplug.d/iface/99-openpak-routing
+```
+
+### 6. Настройте `/etc/openpak-routing.conf`
+
+```ini
+TUNNEL_IF="awg0"                              # имя туннеля из шага 3
+WAN_IF="wan"                                  # можно оставить, скрипт сам найдёт устройство default-маршрута
+LAN_IF="br-lan"                               # LAN-интерфейс из шага 1
+SWITCH_IP="192.168.1.50"                      # IP Switch; пусто "" = всё LAN
+LAN_NET=""                                    # пусто = определится из LAN_IF
+OPENPAK_V4="IP_СЕРВЕРА_1 IP_СЕРВЕРА_2"         # актуальные адреса уже прописаны в конфиге; меняйте, только если OpenPak их сменил
+TUNNEL_MTU=1180
+MSS_TUNNEL=1140
+MSS_DIRECT=""                                 # например 1240, если WAN MTU 1280; пусто = выкл
+FWMARK=0x50
+TABLE=51820
+```
+
+### 7. Запуск и автозагрузка
+
+```sh
+/etc/init.d/openpak-routing enable
+/etc/init.d/openpak-routing start
+```
+
+Hotplug-скрипт `99-openpak-routing` автоматически перезапускает правила при поднятии туннеля или WAN.
+
+### 8. Проверка на роутере
+
+```sh
+nft list table inet openpak_pbr
+ip rule show | grep 0x50
+ip route show table 51820
+ip route get IP_ОПЕНПАК from 192.168.1.50 iif br-lan mark 0x50
+ip route get IP_ОПЕНПАК from 192.168.1.50 iif br-lan mark 0
+```
+
+Ожидается:
+
+- `nft` показывает таблицу `openpak_pbr` с цепочками `prerouting`, `forward_mss`, `postrouting`;
+- есть правило `fwmark 0x50 lookup 51820`;
+- в таблице `51820` — `default dev awg0`;
+- с меткой `0x50` маршрут идёт в `awg0`, без метки — в WAN-устройство.
+
+После открытия магазина на Switch счётчик правила `meta mark set 0x50` в `nft list table inet openpak_pbr` должен увеличиваться.
+
+### 9. Проверка на Switch
+
+1. Шлюз Switch — этот роутер, DNS можно оставить прежний.
+2. Откройте OpenPak eShop: витрина должна загрузиться.
+3. Проверка сети Switch / онлайн-игра: NAT должен остаться B или A.
+
+### Если не работает (OpenWrt)
+
+- **Витрина пустая / грузится ~16 КБ и висит** — MTU/MSS. Уменьшите `TUNNEL_MTU` до `1160` и `MSS_TUNNEL` до `1120` в конфиге, перезапустите туннель и `/etc/init.d/openpak-routing reload`. Убедитесь, что в `/etc/config/firewall` выключен flow offloading.
+- **Счётчик mark = 0** — не совпадают `SWITCH_IP`, `LAN_IF` или трафик идёт мимо роутера. Проверьте `nft list table inet openpak_pbr` и IP Switch.
+- **`ip: invalid argument` / нет `fwmark`** — установлен BusyBox `ip`; установите `ip-full` и перезапустите.
+- **NAT D / не находит игроков** — в туннель ушёл UDP. В правиле должно быть только `meta l4proto tcp`; проверьте таблицу `nft list table inet openpak_pbr` и маршрут с `mark 0` (должен быть через WAN).
+- **NAT B и ошибка `2618-0513` («не удалось преобразовать тип NAT»)** — у обоих игроков закрыт входящий UDP. Включите DMZ или проброс UDP на Switch хотя бы на одном из роутеров; также проверьте, что у Switch один NAT, а не двойной.
+- **Правила пропали после перезапуска туннеля** — hotplug не сработал; выполните `/etc/init.d/openpak-routing reload` и проверьте `/etc/hotplug.d/iface/99-openpak-routing`.
+
+---
+
+## Keenetic + Entware
+
+Нужен USB-накопитель и установленный компонент Entware. Туннель поднимается либо штатным WireGuard-клиентом Keenetic, либо `wireguard-go` из Entware; маркировку, MSS и NAT делают `ip-full` и `iptables` из Entware.
+
+### 1. Установите Entware
+
+1. Подключите к Keenetic USB-накопитель (рекомендуется ext4; можно отформатировать в веб-интерфейсе Keenetic или заранее на ПК).
+2. В веб-интерфейсе Keenetic установите компонент **Entware** (раздел «Управление → Приложения» / «OPKG», название зависит от версии прошивки). Дождитесь установки — файлы появятся в `/opt` на накопителе.
+3. Подключитесь по SSH:
+
+   ```sh
+   ssh root@192.168.1.1
+   ```
+
+   Пароль — пароль администратора Keenetic. Если SSH отключён, включите его в веб-интерфейсе.
+
+4. Проверьте Entware:
+
+   ```sh
+   /opt/bin/opkg update
+   ```
+
+### 2. Установите пакеты
+
+```sh
+/opt/bin/opkg update
+/opt/bin/opkg install ip-full iptables
+```
+
+При необходимости диагностики: `/opt/bin/opkg install curl tcpdump`.
+
+Проверьте, что бинарники на месте:
+
+```sh
+/opt/sbin/ip -V
+/opt/sbin/iptables -V
+```
+
+### 3. Поднимите туннель
+
+#### Вариант A (рекомендуется): штатный WireGuard-клиент Keenetic
+
+1. В веб-интерфейсе: **Другие подключения → WireGuard** (или «WireGuard VPN») → добавьте подключение из вашего конфига.
+2. Если в настройках есть поле MTU — укажите `1180`.
+3. **Не** делайте это подключение основным для выхода в интернет (не включайте «Использовать для выхода в интернет» / не поднимайте его выше провайдера в приоритетах).
+4. Подключите туннель.
+5. Определите имя интерфейса:
+
+   ```sh
+   /opt/sbin/ip link show | grep -iE 'wg|awg'
+   ```
+
+   Keenetic может назвать его иначе (`wg0`, `nwg0`, `Wireguard0` и т.п.) — берите точное имя из вывода.
+6. Проверьте туннель (подставьте своё имя):
+
+   ```sh
+   /opt/sbin/ip link set dev wg0 mtu 1180
+   ping -c 2 -I wg0 1.1.1.1
+   ```
+
+#### Вариант B: wireguard-go из Entware
+
+Подходит, если штатный клиент не умеет нужное (например, требуется свой конфиг) и в системе есть TUN.
+
+```sh
+/opt/bin/opkg install wireguard-go wireguard-tools
+mkdir -p /opt/etc/wireguard
+```
+
+Создайте `/opt/etc/wireguard/wg0.conf`:
+
+```ini
+[Interface]
+PrivateKey = ВАШ_ПРИВАТНЫЙ_КЛЮЧ
+Address = 172.16.0.2/32
+MTU = 1180
+Table = off
+
+[Peer]
+PublicKey = ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА
+AllowedIPs = 0.0.0.0/0
+Endpoint = АДРЕС_СЕРВЕРА:ПОРТ
+PersistentKeepalive = 25
+```
+
+Запуск и проверка:
+
+```sh
+export PATH=/opt/sbin:/opt/bin:$PATH
+wg-quick up wg0
+wg show
+ping -c 2 -I wg0 1.1.1.1
+```
+
+Для автозапуска создайте `/opt/etc/init.d/S98wireguard`:
+
+```sh
+#!/bin/sh
+PATH=/opt/sbin:/opt/bin:$PATH
+case "$1" in
+  start) wg-quick up wg0 ;;
+  stop)  wg-quick down wg0 ;;
+  restart) wg-quick down wg0; wg-quick up wg0 ;;
+esac
+```
+
+и выполните `chmod +x /opt/etc/init.d/S98wireguard`.
+
+> Пакета AmneziaWG в репозитории Entware нет. Если провайдер блокирует обычный WireGuard, используйте OpenWrt с `amneziawg-go` или вручную положите бинарник `amneziawg-go` в `/opt/sbin`.
+
+### 4. Скопируйте файлы
+
+С ПК:
+
+```sh
+scp keenetic/openpak-routing.sh keenetic/openpak-routing.conf keenetic/S99openpak-routing root@192.168.1.1:/tmp/
+```
+
+На роутере:
+
+```sh
+cp /tmp/openpak-routing.sh    /opt/sbin/openpak-routing.sh
+cp /tmp/openpak-routing.conf  /opt/etc/openpak-routing.conf
+cp /tmp/S99openpak-routing    /opt/etc/init.d/S99openpak-routing
+chmod +x /opt/sbin/openpak-routing.sh /opt/etc/init.d/S99openpak-routing
+```
+
+### 5. Настройте `/opt/etc/openpak-routing.conf`
+
+```ini
+TUNNEL_IF="wg0"          # точное имя из ip link show (шаг 3)
+LAN_IF="br0"             # LAN-мост Keenetic, обычно br0
+SWITCH_IP=""             # IP Switch; пусто = всё LAN
+LAN_NET="192.168.1.0/24" # ваша LAN-подсеть (проверьте: ip -4 addr show br0)
+OPENPAK_V4="IP_СЕРВЕРА_1 IP_СЕРВЕРА_2"   # уже заполнено в конфиге
+TUNNEL_MTU=1180
+MSS_TUNNEL=1140
+MSS_DIRECT=""            # например 1240, если WAN MTU 1280; пусто = выкл
+FWMARK=0x50
+TABLE=51820
+PREF_TUNNEL=50
+WAIT_SEC=120
+```
+
+Если Keenetic уже использует метку `0x50` или приоритет `50` в своих правилах (проверьте `/opt/sbin/ip rule show`), поменяйте `FWMARK` (например, на `0x5050`) и `PREF_TUNNEL` (например, на `60`).
+
+### 6. Запуск
+
+```sh
+/opt/etc/init.d/S99openpak-routing start
+```
+
+Скрипт ждёт появления интерфейса `TUNNEL_IF` до `WAIT_SEC` секунд, затем:
+
+- ставит `MTU` на туннель;
+- добавляет маршрут `default dev <туннель> table 51820` и правило `fwmark 0x50 lookup 51820`;
+- создаёт цепочки `OPENPAK_MARK` (mangle), `OPENPAK_MSS` (mangle), `OPENPAK_MASQ` (nat).
+
+### 7. Проверка
+
+```sh
+/opt/sbin/ip rule show | grep 0x50
+/opt/sbin/ip route show table 51820
+/opt/sbin/iptables -t mangle -L OPENPAK_MARK -vn
+/opt/sbin/iptables -t mangle -L OPENPAK_MSS -vn
+/opt/sbin/iptables -t nat -L OPENPAK_MASQ -vn
+/opt/sbin/ip route get IP_ОПЕНПАК from 192.168.1.50 mark 0x50
+/opt/sbin/ip route get IP_ОПЕНПАК from 192.168.1.50
+```
+
+После открытия магазина на Switch счётчики в `OPENPAK_MARK` и `OPENPAK_MASQ` должны расти. Маршрут с меткой `0x50` — через туннель, без метки — через WAN.
+
+### 8. Автозагрузка
+
+`S99openpak-routing` запускается при старте Entware. Если туннель поднимается позже, увеличьте `WAIT_SEC`. Если Keenetic пересоздал туннель с другим именем/после переподключения — перезапустите:
+
+```sh
+/opt/etc/init.d/S99openpak-routing restart
+```
+
+### Если не работает (Keenetic)
+
+- **`TUNNEL_IF not found`** — неверное имя интерфейса: `/opt/sbin/ip link show`. Штатный WireGuard-клиент может называть интерфейс не `wg0`.
+- **Витрина пустая / обрывается на ~16 КБ** — уменьшите `TUNNEL_MTU`/`MSS_TUNNEL` (1160/1120), перезапустите туннель и `/opt/etc/init.d/S99openpak-routing restart`.
+- **Счётчики `OPENPAK_MARK` = 0** — проверьте `LAN_IF` (`br0`), `SWITCH_IP`, `LAN_NET` и что Switch действительно ходит через Keenetic.
+- **Нет доступа в интернет после запуска** — туннель стал маршрутом по умолчанию. Скрипт не трогает main-таблицу, проверьте настройки подключения WireGuard в Keenetic (не использовать для выхода в интернет) и `ip route show default`.
+- **NAT D в играх** — в туннель попал UDP; в `OPENPAK_MARK` должны быть только правила с `-p tcp`. Удалите лишние правила или перезапустите скрипт.
+- **NAT B и ошибка `2618-0513` («не удалось преобразовать тип NAT»)** — у обоих игроков закрыт входящий UDP. Включите DMZ или проброс UDP на Switch хотя бы на одном из роутеров; также проверьте, что у Switch один NAT, а не двойной.
+- **`iptables: No chain/target/match`** — не хватает модулей ядра под iptables; проверьте, что используется `/opt/sbin/iptables` из Entware, а не встроенный бинарник Keenetic.
+
+---
+
+## Linux-шлюз (systemd)
+
+Если Switch ходит через отдельный ПК/мини-ПК с Debian/Ubuntu.
+
+1. Установите `nftables`, `iproute2` и поднимите туннель `awg0` с `MTU = 1180` (как в шаге 3 OpenWrt; `Table = off` не обязателен, но скрипт рассчитан на отдельную таблицу `51820`).
+2. Скопируйте скрипт и сервис:
+
+   ```sh
+   cp systemd/openpak-routing.sh /usr/local/sbin/openpak-routing.sh
+   chmod +x /usr/local/sbin/openpak-routing.sh
+   cp systemd/openpak-routing.service /etc/systemd/system/openpak-routing.service
+   ```
+
+3. Поправьте переменные в начале `/usr/local/sbin/openpak-routing.sh`:
+
+   ```sh
+   TUNNEL_IF=awg0
+   SWITCH_IP=192.168.10.214
+   LAN_NET=192.168.10.0/24
+   LAN_IF=enp3s0
+   OPENPAK_V4="IP_СЕРВЕРА_1 IP_СЕРВЕРА_2"
+   TUNNEL_MTU=1180
+   MSS_TUNNEL=1140
+   MSS_DIRECT=1240
+   ```
+
+   `LAN_IF` — интерфейс, в который смотрит Switch; `MSS_DIRECT=1240` нужен при WAN MTU 1280, иначе оставьте пустым.
+
+4. Запуск:
+
+   ```sh
+   systemctl daemon-reload
+   systemctl enable --now openpak-routing.service
+   ```
+
+5. Проверка:
+
+   ```sh
+   ip rule show | grep -E 'ipproto tcp|enp3s0 lookup main'
+   ip route get IP_ОПЕНПАК from 192.168.10.214 iif enp3s0 ipproto tcp
+   ip route get IP_ОПЕНПАК from 192.168.10.214 iif enp3s0 ipproto udp dport 10025
+   nft list table ip openpak_pbr
+   ```
+
+   TCP к серверам OpenPak должен уходить в `awg0`, UDP — в `enp3s0` (WAN).
+
+   Если шлюз и роутер подключены в один L2-сегмент (как в примере), скрипт не NAT-ит прямой трафик Switch — роутер NAT-ит его сам, без двойного NAT. После смены сетевых настроек проверьте, что на Switch NAT A или B, а не D.
+
+---
+
+## Удаление
+
+OpenWrt:
+
+```sh
+/etc/init.d/openpak-routing stop
+/etc/init.d/openpak-routing disable
+rm -f /usr/share/openpak-routing/openpak-routing.sh /etc/init.d/openpak-routing \
+      /etc/openpak-routing.conf /etc/hotplug.d/iface/99-openpak-routing
+```
+
+Keenetic + Entware:
+
+```sh
+/opt/etc/init.d/S99openpak-routing stop
+rm -f /opt/sbin/openpak-routing.sh /opt/etc/openpak-routing.conf /opt/etc/init.d/S99openpak-routing
+```
+
+Linux:
+
+```sh
+systemctl disable --now openpak-routing.service
+rm -f /usr/local/sbin/openpak-routing.sh /etc/systemd/system/openpak-routing.service
+systemctl daemon-reload
+```
+
+## Файлы
+
+```
+openpak-switch-routing/
+├── README.md
+├── LICENSE
+├── openwrt/
+│   ├── openpak-routing.sh
+│   ├── openpak-routing.init
+│   ├── openpak-routing.conf
+│   └── 99-openpak-routing
+├── keenetic/
+│   ├── openpak-routing.sh
+│   ├── openpak-routing.conf
+│   └── S99openpak-routing
+└── systemd/
+    ├── openpak-routing.sh
+    └── openpak-routing.service
+```

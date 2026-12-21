@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenPak Switch routing rules (eShop via tunnel, games direct)
+After=network-online.target wg-quick@awg0.service awg-panel.service
+Wants=network-online.target wg-quick@awg0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openpak-routing.sh start
+ExecStop=/usr/local/sbin/openpak-routing.sh stop
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+#!/bin/sh
+# /etc/hotplug.d/iface/99-openpak-routing
+# Re-apply OpenPak routing rules when the tunnel or WAN interface comes up.
+
+[ "$ACTION" = "ifup" ] || exit 0
+
+. /etc/openpak-routing.conf 2>/dev/null
+TUNNEL_IF="${TUNNEL_IF:-awg0}"
+
+case "$INTERFACE" in
+	"$TUNNEL_IF"|wan|"${WAN_IF:-wan}")
+		[ -x /etc/init.d/openpak-routing ] && /etc/init.d/openpak-routing reload
+		;;
+esac
+
+exit 0
