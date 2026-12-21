@@ -1,9 +1,10 @@
 #!/bin/sh
 # OpenPak + Nintendo Switch policy routing for a Linux gateway (systemd).
 #
-# Proven variant used on Debian: all TCP from the Switch to OpenPak servers
-# (443 and game server ports) goes through the tunnel table; everything else
-# (including game UDP / STUN / P2P) goes directly through the main table (WAN).
+# Proven variant used on Debian: all TCP and UDP from the Switch to OpenPak
+# servers (store 443/22181, Pia 10025/33334/33335) goes through the tunnel
+# table; everything else (game P2P UDP, STUN, other games) goes directly
+# through the main table (WAN).
 #
 # Usage: openpak-routing.sh [start|stop]
 
@@ -21,6 +22,7 @@ NFT_TABLE="${NFT_TABLE:-openpak_pbr}"
 # lookup TABLE rules around pref 48/49), otherwise forwarded LAN traffic lands
 # in the tunnel and the console gets NAT type D (WARP/CGNAT).
 PREF_BASE="${PREF_BASE:-40}"
+PREF_UDP_BASE="${PREF_UDP_BASE:-42}"
 PREF_DIRECT="${PREF_DIRECT:-45}"
 
 NFT="$(command -v nft || echo /usr/sbin/nft)"
@@ -67,26 +69,39 @@ start() {
     ip rule del pref "$P" 2>/dev/null || true
   done
 
-  # Per-destination rule: TCP from the Switch to OpenPak goes to the tunnel table.
+  # Per-destination rules: TCP and UDP from the Switch to OpenPak servers go
+  # to the tunnel table. Pia handshake replies (UDP 10025 etc.) only come back
+  # this way; peer P2P uses other IPs and stays direct.
   PREF="$PREF_BASE"
   for IP in $OPENPAK_V4; do
     ip rule del pref "$PREF" 2>/dev/null || true
     ip rule add from "$SWITCH_IP" to "$IP" ipproto tcp lookup "$TABLE" pref "$PREF" || return 1
     PREF=$((PREF + 1))
   done
+  PREF="$PREF_UDP_BASE"
+  for IP in $OPENPAK_V4; do
+    ip rule del pref "$PREF" 2>/dev/null || true
+    ip rule add from "$SWITCH_IP" to "$IP" ipproto udp lookup "$TABLE" pref "$PREF" || return 1
+    PREF=$((PREF + 1))
+  done
 
   # Keep LAN-originated traffic on the main table (direct WAN), even if the tunnel
-  # installs its own default route in other tables.
-  if ! ip rule show | grep -q "iif $LAN_IF lookup main"; then
-    ip rule add from all iif "$LAN_IF" lookup main pref "$PREF_DIRECT" 2>/dev/null || true
-  fi
+  # installs its own default route in other tables. Must stay before the tunnel's
+  # auto rules (48/49 with awg-quick), otherwise every game gets NAT D.
+  ip rule del pref "$PREF_DIRECT" 2>/dev/null || true
+  ip rule add from all iif "$LAN_IF" lookup main pref "$PREF_DIRECT" 2>/dev/null || true
 
   build_nft || return 1
-  log "started: $SWITCH_IP tcp -> $TUNNEL_IF ($OPENPAK_V4)"
+  log "started: $SWITCH_IP tcp+udp -> $TUNNEL_IF ($OPENPAK_V4)"
 }
 
 stop() {
   PREF="$PREF_BASE"
+  for IP in $OPENPAK_V4; do
+    ip rule del pref "$PREF" 2>/dev/null || true
+    PREF=$((PREF + 1))
+  done
+  PREF="$PREF_UDP_BASE"
   for IP in $OPENPAK_V4; do
     ip rule del pref "$PREF" 2>/dev/null || true
     PREF=$((PREF + 1))

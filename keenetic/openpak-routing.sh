@@ -1,8 +1,8 @@
 #!/bin/sh
 # OpenPak + Nintendo Switch policy routing for Keenetic + Entware.
 #
-# Uses Entware ip-full (ip rule/ip route) and Entware iptables (mark TCP to
-# OpenPak, MSS clamp, masquerade). The tunnel itself is created by Keenetic (native
+# Uses Entware ip-full (ip rule/ip route) and Entware iptables (mark TCP and
+# UDP to OpenPak, MSS clamp, masquerade). The tunnel itself is created by Keenetic (native
 # WireGuard client) or by wireguard-go from Entware.
 #
 # Config: /opt/etc/openpak-routing.conf
@@ -90,13 +90,15 @@ start() {
   SRC_NET="$LAN_NET"
   [ -n "$SWITCH_IP" ] && SRC_NET="$SWITCH_IP"
 
-  # --- mangle: mark TCP to OpenPak ---
+  # --- mangle: mark TCP and UDP to OpenPak (store + Pia servers) ---
   "$IPT" -t mangle -N "$MARK_CHAIN" 2>/dev/null || true
   "$IPT" -t mangle -F "$MARK_CHAIN"
   ensure_jump mangle PREROUTING "$MARK_CHAIN"
   for IP in $OPENPAK_V4; do
-    "$IPT" -t mangle -A "$MARK_CHAIN" -i "$LAN_IF" -s "$SRC_NET" -d "$IP" \
-      -p tcp -j MARK --set-mark "$FWMARK"
+    for proto in tcp udp; do
+      "$IPT" -t mangle -A "$MARK_CHAIN" -i "$LAN_IF" -s "$SRC_NET" -d "$IP" \
+        -p "$proto" -j MARK --set-mark "$FWMARK"
+    done
   done
 
   # --- mangle: MSS clamp for tunnel (and optionally direct WAN) ---

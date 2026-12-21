@@ -2,10 +2,11 @@
 # OpenPak + Nintendo Switch policy routing for OpenWrt (nftables / fw4).
 #
 # What it does:
-#   - marks all TCP from the Switch (or whole LAN) to OpenPak servers with FWMARK;
+#   - marks all TCP and UDP from the Switch (or whole LAN) to OpenPak servers
+#     with FWMARK;
 #   - routes marked packets through the tunnel table (awg0 / wg0);
 #   - clamps TCP MSS for packets entering the tunnel (and optionally direct WAN);
-#   - leaves everything else (game UDP, STUN, P2P) on the normal WAN path.
+#   - leaves everything else (game P2P UDP, STUN, other games) on the normal WAN path.
 #
 # The tunnel itself must be configured with "Table = off" (no default route in
 # the main table); this script manages routing for the marked traffic only.
@@ -57,7 +58,7 @@ build_nft() {
     echo "table inet $NFT_TABLE {"
     echo "  chain prerouting {"
     echo "    type filter hook prerouting priority mangle; policy accept;"
-    echo "    iifname \"$LAN_IF\" ip saddr $SRC_NET ip daddr { $ADDRS } meta l4proto tcp meta mark set $FWMARK"
+    echo "    iifname \"$LAN_IF\" ip saddr $SRC_NET ip daddr { $ADDRS } meta l4proto { tcp, udp } meta mark set $FWMARK"
     echo "  }"
     echo "  chain forward_mss {"
     echo "    type filter hook forward priority -140; policy accept;"
