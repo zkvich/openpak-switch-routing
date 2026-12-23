@@ -1,6 +1,7 @@
 # Private keys / real configs must never be committed
 *.conf
 !openwrt/openpak-routing.conf
+!keenetic/openpak-routing.conf
 !zapret2/zapret2-openpak.conf
 *.key
 *.pem

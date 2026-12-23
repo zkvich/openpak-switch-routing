@@ -1,21 +1,86 @@
 # OpenPak Switch Routing
 
-Правила для роутера: трафик магазина и Pia-серверов OpenPak (TCP и UDP) идёт через туннель, весь остальной трафик (P2P игр, STUN, другие игры) — напрямую через провайдера.
+Репозиторий описывает два способа настроить роутер/шлюз для Nintendo Switch, чтобы работал OpenPak (eShop) и не ломался P2P/NAT.
 
-> **NAT type D и блокировка HTTPS OpenPak.** Туннельная схема ниже может давать NAT D (особенно через WARP/CGNAT). Если UDP до серверов OpenPak не заблокирован провайдером, используйте прямой маршрут без туннеля и `zapret2` для обхода DPI на TCP/443: см. [`zapret2/README.md`](zapret2/README.md). Готовый прямой вариант есть для Debian/systemd и OpenWrt (разделы ниже), для Keenetic — см. заметку в его разделе.
+**Сейчас используется прямой маршрут + `zapret2`, без AmneziaWG/Xray/туннеля.** Весь трафик Switch идёт напрямую через обычный NAT роутера, а официальный [bol-van/zapret2](https://github.com/bol-van/zapret2) v1.0.9 обходит DPI провайдера только на TCP/443 для хостов OpenPak. UDP (STUN, P2P, `nncs` 10025/10125) не перехватывается и идёт напрямую, поэтому Switch получает **NAT B/C вместо D**.
 
-## Что понадобится
+Второй способ — **туннельная схема** (AmneziaWG/WireGuard/WARP): TCP и UDP к серверам OpenPak заворачиваются в туннель, остальное идёт напрямую. Она нужна только там, где провайдер блокирует UDP до серверов OpenPak или ответы `nncs` напрямую не приходят; туннель (особенно WARP/CGNAT) может давать NAT D.
 
-- Роутер OpenWrt 23.05+ (или GL.iNet) с SSH — основной рекомендуемый вариант.
-- Туннель: AmneziaWG либо WireGuard до вашего сервера/провайдера туннеля.
-- Switch с настроенным OpenPak.
-- Физический MTU WAN. Если провайдер/роутер даёт 1280 (часто у PPPoE/мобильного/DSLite), используйте `TUNNEL_MTU=1180`, `MSS_TUNNEL=1140`. При MTU 1500 — `TUNNEL_MTU=1400`, `MSS_TUNNEL=1360`.
+## Что выбрать
+
+- **Провайдер режет TLS к OpenPak (HTTPS обрывается на ~14–16 КБ), а UDP до `145.241.199.19`/`145.241.228.207` проходит** → прямой маршрут + `zapret2` (раздел ниже).
+- **UDP до серверов OpenPak не проходит / ответы `nncs` напрямую не приходят** → туннельный вариант (разделы «Туннельный вариант: …» ниже).
 
 ---
 
-## OpenWrt / GL.iNet
+## Прямой маршрут + zapret2 (рекомендуется)
 
-### 1. Подключитесь к роутеру по SSH и определите интерфейсы
+Как это работает:
+
+- DPI провайдера режет TLS ClientHello к `openpak.org` и перенаправленным хостам OpenPak — HTTPS-ответы обрываются на ~14–16 КБ (витрина пустая или висит).
+- `zapret2` (`nfqws2` + nftables/NFQUEUE) подменяет только TCP/443 из hostlist:
+  `--filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:repeats=1`.
+- UDP не перехватывается: STUN, P2P и `nncs` (`10025`/`10125`) идут напрямую, поэтому NAT остаётся **B/C**, а не D.
+- DNS-редирект на шлюзе не нужен: Switch Patcher v0.4.1+ сам прописывает OpenPak-хосты в `/atmosphere/hosts` на консоли.
+- Шлюз для Switch — обычный локальный адрес (например `192.168.10.42`). Публичный IP VPS вписать в поле шлюза нельзя: шлюз должен быть в той же L2-сети, поэтому туннель (если он вообще нужен) поднимает сам шлюз/роутер, а не Switch.
+
+### Linux-шлюз (Debian, systemd)
+
+Полная инструкция: [`zapret2/README.md`](zapret2/README.md), готовый конфиг: [`zapret2/zapret2-openpak.conf`](zapret2/zapret2-openpak.conf).
+
+1. Установите `zapret2` v1.0.9 из релиза [bol-van/zapret2](https://github.com/bol-van/zapret2) в `/opt/zapret2` (`sh install_bin.sh`).
+2. Допишите `zapret2/zapret2-openpak.conf` в конец `/opt/zapret2/config`; при необходимости поправьте `IFACE_WAN` (в примере `enp3s0`).
+3. Заполните hostlist:
+
+   ```sh
+   install -m 0755 zapret2/update-openpak-hostlist.sh /usr/local/sbin/update-openpak-hostlist.sh
+   /usr/local/sbin/update-openpak-hostlist.sh
+   ```
+
+   Скрипт собирает ~98 хостов из живого профиля `https://openpak.org/api/v1/network/profile?platform=switch` в `/opt/zapret2/ipset/zapret-hosts-user.txt`. Для автообновления каждые 6 часов — `zapret2/openpak-hostlist.service` и `zapret2/openpak-hostlist.timer`.
+4. Поставьте systemd-юнит из `/opt/zapret2/init.d/systemd/zapret2.service` и включите:
+   `systemctl enable --now zapret2`.
+5. Отключите старые туннели и сервисы (их можно вернуть позже):
+
+   ```sh
+   systemctl disable --now awg-quick@awg0 xray openpak-routing \
+     xray-subs-update.timer xray-subs-test.timer awg-panel xray-panel 2>/dev/null || true
+   ```
+
+   В `ip rule show`, `iptables -t nat -S` и `nft list ruleset` не должно остаться правил, заворачивающих трафик Switch в `awg0`/прокси.
+
+Проверка: `pgrep -af nfqws2` — процесс с `--filter-tcp=443`; `nft list table inet zapret2` — только правила TCP/443, без UDP; `curl https://openpak.org/` отдаёт ~19 КБ за доли секунды; профиль OpenPak отвечает 200. На Switch шлюз — `192.168.10.42`, NAT после проверки сети — B или C.
+
+### OpenWrt / GL.iNet
+
+Если провайдер не блокирует UDP до серверов OpenPak (`145.241.199.19`, `145.241.228.207`, порты `10025`/`10125`), туннель не нужен. Весь трафик Switch идёт напрямую (NAT будет B/C, а не D), а DPI на TCP/443 обходится официальным `zapret2` v1.0.9 — тем же способом, что описан в [`zapret2/README.md`](zapret2/README.md).
+
+1. Установите `zapret2` в `/opt/zapret2`. Готовых пакетов в фидах OpenWrt нет: соберите `nfqws2`, `mdig`, `ip2net` из SDK по `docs/compile/build_howto_openwrt.txt` из репозитория `zapret2` (результат — ipk/apk и бинарники в `/opt/zapret2/binaries/my`) либо возьмите `zapret2-v1.0.9.tar.gz` и бинарники под архитектуру роутера.
+2. Штатный init-скрипт OpenWrt лежит в `zapret2`: `init.d/openwrt/zapret2` → `/etc/init.d/zapret2`, `init.d/openwrt/90-zapret2` → `/etc/hotplug.d/iface/90-zapret2`.
+3. Возьмите `zapret2/zapret2-openpak.conf`, замените `IFACE_WAN=enp3s0` на имя WAN-устройства роутера (`ip route show default`) и допишите файл в конец `/opt/zapret2/config`.
+4. Заполните `/opt/zapret2/ipset/zapret-hosts-user.txt` списком хостов OpenPak (как в [`zapret2/README.md`](zapret2/README.md); готовый список можно скопировать с Debian-шлюза или обновлять по cron скриптом `zapret2/update-openpak-hostlist.sh`). `openpak-hostlist.service`/`.timer` — только для systemd.
+5. Отключите туннельную схему: `awg-quick down awg0` (или `wg-quick down wg0`), `/etc/init.d/openpak-routing disable`; flow offloading в фаерволе должен быть выключен.
+6. Выполните `chmod +x /etc/init.d/zapret2 /etc/hotplug.d/iface/90-zapret2 && /etc/init.d/zapret2 enable && /etc/init.d/zapret2 start`, затем проверьте `pgrep -af nfqws2` и `nft list table inet zapret2` — в правилах только TCP/443, UDP не перехватывается.
+
+### Keenetic + Entware
+
+В Entware пакета `zapret2` нет (проверены фиды `mipselsf-k3.4` и `aarch64-k3.10`), поэтому на Keenetic варианты такие:
+
+- **Поставить отдельный Linux-шлюз** (mini-PC, Raspberry Pi, виртуальная машина с Debian) в качестве шлюза для Switch и настроить на нём прямой маршрут с `zapret2` по [`zapret2/README.md`](zapret2/README.md). На Keenetic при этом туннель и `openpak-routing` выключаются.
+- **Оставить туннельную схему** из раздела «Туннельный вариант: Keenetic + Entware» ниже: через туннель идут только TCP и UDP к серверам OpenPak, остальной UDP (P2P, STUN) — напрямую.
+- Собирать `zapret2` под Keenetic вручную из исходников: в репозитории `zapret2` есть примеры `init.d/custom.d.examples.linux/` (в т.ч. `10-keenetic-udp-fix`), но готовой инструкции и пакета для Keenetic нет.
+
+---
+
+## Туннельный вариант (AmneziaWG / WireGuard) — запасной вариант
+
+Ниже — туннельная схема: через туннель идут только TCP и UDP к серверам OpenPak (`145.241.199.19`, `145.241.228.207`), весь остальной трафик (P2P игр, STUN, другие игры) — напрямую через провайдера. Она нужна, только если провайдер блокирует UDP до серверов OpenPak и прямой маршрут с `zapret2` не работает.
+
+Туннель (особенно WARP/CGNAT) может давать NAT D. Ниже — исходные инструкции для OpenWrt, Keenetic и Linux-шлюза.
+
+### Туннельный вариант: OpenWrt / GL.iNet
+
+#### 1. Подключитесь к роутеру по SSH и определите интерфейсы
 
 ```sh
 ssh root@192.168.1.1
@@ -29,7 +94,7 @@ ip -4 route show default
 - имя WAN-устройства из `ip route show default` (`eth0`, `eth1`, `pppoe-wan` и т.п.);
 - IP-адрес Switch (например, `192.168.1.50`).
 
-### 2. Пакеты
+#### 2. Пакеты
 
 ```sh
 opkg update
@@ -45,7 +110,7 @@ opkg install wireguard-tools kmod-wireguard
 
 В новых версиях OpenWrt (`apk`) команды аналогичные. BusyBox-версия `ip` не подойдёт — нужен `ip-full`.
 
-### 3. Поднимите туннель
+#### 3. Поднимите туннель
 
 Создайте `/etc/amnezia/amneziawg/awg0.conf` (для WireGuard — `/etc/wireguard/wg0.conf` и замените `awg` на `wg`):
 
@@ -82,7 +147,7 @@ ping -c 2 -I awg0 1.1.1.1
 
 Чтобы туннель поднимался после перезагрузки, включите `awg-quick@awg0` (или добавьте `awg-quick up awg0` в `/etc/rc.local` до `exit 0`).
 
-### 4. Firewall
+#### 4. Firewall
 
 В LuCI: **Network → Firewall → Zones → wan → Edit**:
 
@@ -92,7 +157,7 @@ ping -c 2 -I awg0 1.1.1.1
 
 В **Network → Firewall → General settings** отключите **Software flow offloading** и **Hardware flow offloading** — иначе часть соединений может обходить правила.
 
-### 5. Скопируйте файлы
+#### 5. Скопируйте файлы
 
 С ПК (из папки репозитория):
 
@@ -113,7 +178,7 @@ chmod +x /usr/share/openpak-routing/openpak-routing.sh \
          /etc/hotplug.d/iface/99-openpak-routing
 ```
 
-### 6. Настройте `/etc/openpak-routing.conf`
+#### 6. Настройте `/etc/openpak-routing.conf`
 
 ```ini
 TUNNEL_IF="awg0"                              # имя туннеля из шага 3
@@ -129,7 +194,7 @@ FWMARK=0x50
 TABLE=51820
 ```
 
-### 7. Запуск и автозагрузка
+#### 7. Запуск и автозагрузка
 
 ```sh
 /etc/init.d/openpak-routing enable
@@ -138,7 +203,7 @@ TABLE=51820
 
 Hotplug-скрипт `99-openpak-routing` автоматически перезапускает правила при поднятии туннеля или WAN.
 
-### 8. Проверка на роутере
+#### 8. Проверка на роутере
 
 ```sh
 nft list table inet openpak_pbr
@@ -157,24 +222,13 @@ ip route get IP_ОПЕНПАК from 192.168.1.50 iif br-lan mark 0
 
 После открытия магазина на Switch счётчик правила `meta mark set 0x50` в `nft list table inet openpak_pbr` должен увеличиваться.
 
-### 9. Проверка на Switch
+#### 9. Проверка на Switch
 
 1. Шлюз Switch — этот роутер, DNS можно оставить прежний.
 2. Откройте OpenPak eShop: витрина должна загрузиться.
 3. Проверка сети Switch / онлайн-игра: NAT должен остаться B или A.
 
-### Прямой маршрут без туннеля (zapret2)
-
-Если провайдер не блокирует UDP до серверов OpenPak (`145.241.199.19`, `145.241.228.207`, порты `10025`/`10125`), туннель не нужен: шаги 1–9 выше не выполняйте. Весь трафик Switch идёт напрямую (NAT будет B/C, а не D), а DPI на TCP/443 обходится официальным [bol-van/zapret2](https://github.com/bol-van/zapret2) v1.0.9 — тем же способом, что описан в [`zapret2/README.md`](zapret2/README.md).
-
-1. Установите `zapret2` в `/opt/zapret2`. Готовых пакетов в фидах OpenWrt нет: соберите `nfqws2`, `mdig`, `ip2net` из SDK по `docs/compile/build_howto_openwrt.txt` из репозитория `zapret2` (результат — ipk/apk и бинарники в `/opt/zapret2/binaries/my`) либо возьмите `zapret2-v1.0.9.tar.gz` и бинарники под архитектуру роутера.
-2. Штатный init-скрипт OpenWrt лежит в `zapret2`: `init.d/openwrt/zapret2` → `/etc/init.d/zapret2`, `init.d/openwrt/90-zapret2` → `/etc/hotplug.d/iface/90-zapret2`.
-3. Возьмите `zapret2/zapret2-openpak.conf`, замените `IFACE_WAN=enp3s0` на имя WAN-устройства роутера (`ip route show default`) и допишите файл в конец `/opt/zapret2/config`.
-4. Заполните `/opt/zapret2/ipset/zapret-hosts-user.txt` списком хостов OpenPak (как в [`zapret2/README.md`](zapret2/README.md); готовый список можно скопировать с Debian-шлюза или обновлять по cron скриптом `zapret2/update-openpak-hostlist.sh`). `openpak-hostlist.service`/`.timer` — только для systemd.
-5. Отключите туннельную схему: `awg-quick down awg0` (или `wg-quick down wg0`), `/etc/init.d/openpak-routing disable`; flow offloading в фаерволе должен быть выключен.
-6. `chmod +x /etc/init.d/zapret2 /etc/hotplug.d/iface/90-zapret2 && /etc/init.d/zapret2 enable && /etc/init.d/zapret2 start`, затем проверьте `pgrep -af nfqws2` и `nft list table inet zapret2` — в правилах только TCP/443, UDP не перехватывается.
-
-### Если не работает (OpenWrt)
+#### Если не работает (OpenWrt)
 
 - **Витрина пустая / грузится ~16 КБ и висит** — MTU/MSS. Уменьшите `TUNNEL_MTU` до `1160` и `MSS_TUNNEL` до `1120` в конфиге, перезапустите туннель и `/etc/init.d/openpak-routing reload`. Убедитесь, что в `/etc/config/firewall` выключен flow offloading.
 - **Счётчик mark = 0** — не совпадают `SWITCH_IP`, `LAN_IF` или трафик идёт мимо роутера. Проверьте `nft list table inet openpak_pbr` и IP Switch.
@@ -185,11 +239,11 @@ ip route get IP_ОПЕНПАК from 192.168.1.50 iif br-lan mark 0
 
 ---
 
-## Keenetic + Entware
+### Туннельный вариант: Keenetic + Entware
 
 Нужен USB-накопитель и установленный компонент Entware. Туннель поднимается либо штатным WireGuard-клиентом Keenetic, либо `wireguard-go` из Entware; маркировку, MSS и NAT делают `ip-full` и `iptables` из Entware.
 
-### 1. Установите Entware
+#### 1. Установите Entware
 
 1. Подключите к Keenetic USB-накопитель (рекомендуется ext4; можно отформатировать в веб-интерфейсе Keenetic или заранее на ПК).
 2. В веб-интерфейсе Keenetic установите компонент **Entware** (раздел «Управление → Приложения» / «OPKG», название зависит от версии прошивки). Дождитесь установки — файлы появятся в `/opt` на накопителе.
@@ -207,7 +261,7 @@ ip route get IP_ОПЕНПАК from 192.168.1.50 iif br-lan mark 0
    /opt/bin/opkg update
    ```
 
-### 2. Установите пакеты
+#### 2. Установите пакеты
 
 ```sh
 /opt/bin/opkg update
@@ -223,9 +277,9 @@ ip route get IP_ОПЕНПАК from 192.168.1.50 iif br-lan mark 0
 /opt/sbin/iptables -V
 ```
 
-### 3. Поднимите туннель
+#### 3. Поднимите туннель
 
-#### Вариант A (рекомендуется): штатный WireGuard-клиент Keenetic
+##### Вариант A (рекомендуется): штатный WireGuard-клиент Keenetic
 
 1. В веб-интерфейсе: **Другие подключения → WireGuard** (или «WireGuard VPN») → добавьте подключение из вашего конфига.
 2. Если в настройках есть поле MTU — укажите `1180`.
@@ -245,7 +299,7 @@ ip route get IP_ОПЕНПАК from 192.168.1.50 iif br-lan mark 0
    ping -c 2 -I wg0 1.1.1.1
    ```
 
-#### Вариант B: wireguard-go из Entware
+##### Вариант B: wireguard-go из Entware
 
 Подходит, если штатный клиент не умеет нужное (например, требуется свой конфиг) и в системе есть TUN.
 
@@ -295,7 +349,7 @@ esac
 
 > Пакета AmneziaWG в репозитории Entware нет. Если провайдер блокирует обычный WireGuard, используйте OpenWrt с `amneziawg-go` или вручную положите бинарник `amneziawg-go` в `/opt/sbin`.
 
-### 4. Скопируйте файлы
+#### 4. Скопируйте файлы
 
 С ПК:
 
@@ -312,7 +366,7 @@ cp /tmp/S99openpak-routing    /opt/etc/init.d/S99openpak-routing
 chmod +x /opt/sbin/openpak-routing.sh /opt/etc/init.d/S99openpak-routing
 ```
 
-### 5. Настройте `/opt/etc/openpak-routing.conf`
+#### 5. Настройте `/opt/etc/openpak-routing.conf`
 
 ```ini
 TUNNEL_IF="wg0"          # точное имя из ip link show (шаг 3)
@@ -331,7 +385,7 @@ WAIT_SEC=120
 
 Если Keenetic уже использует метку `0x50` или приоритет `50` в своих правилах (проверьте `/opt/sbin/ip rule show`), поменяйте `FWMARK` (например, на `0x5050`) и `PREF_TUNNEL` (например, на `60`).
 
-### 6. Запуск
+#### 6. Запуск
 
 ```sh
 /opt/etc/init.d/S99openpak-routing start
@@ -343,7 +397,7 @@ WAIT_SEC=120
 - добавляет маршрут `default dev <туннель> table 51820` и правило `fwmark 0x50 lookup 51820`;
 - создаёт цепочки `OPENPAK_MARK` (mangle), `OPENPAK_MSS` (mangle), `OPENPAK_MASQ` (nat).
 
-### 7. Проверка
+#### 7. Проверка
 
 ```sh
 /opt/sbin/ip rule show | grep 0x50
@@ -357,7 +411,7 @@ WAIT_SEC=120
 
 После открытия магазина на Switch счётчики в `OPENPAK_MARK` и `OPENPAK_MASQ` должны расти. Маршрут с меткой `0x50` — через туннель для TCP и UDP к серверам OpenPak, без метки — через WAN для P2P/STUN и остальных игр.
 
-### 8. Автозагрузка
+#### 8. Автозагрузка
 
 `S99openpak-routing` запускается при старте Entware. Если туннель поднимается позже, увеличьте `WAIT_SEC`. Если Keenetic пересоздал туннель с другим именем/после переподключения — перезапустите:
 
@@ -365,15 +419,7 @@ WAIT_SEC=120
 /opt/etc/init.d/S99openpak-routing restart
 ```
 
-### Прямой маршрут без туннеля (zapret2)
-
-В Entware пакета `zapret2` нет (проверены фиды `mipselsf-k3.4` и `aarch64-k3.10`), поэтому на Keenetic варианты такие:
-
-- **Оставить туннельную схему** из этого раздела — она не менялась: через туннель идут только TCP и UDP к серверам OpenPak, остальной UDP (P2P, STUN) — напрямую. Если провайдер не блокирует UDP до Pia-серверов, можно попробовать убрать UDP из маркировки в `openpak-routing.sh` (оставить только `tcp`), но тогда ответы `nncs` на `10025`/`10125` пойдут напрямую и могут не приходить — проверяйте.
-- **Поставить отдельный Linux-шлюз** (mini-PC, Raspberry Pi, виртуальная машина с Debian) в качестве шлюза для Switch и настроить на нём прямой маршрут с `zapret2` по [`zapret2/README.md`](zapret2/README.md). На Keenetic при этом туннель и `openpak-routing` выключаются.
-- Собирать `zapret2` под Keenetic вручную из исходников: в репозитории есть примеры `init.d/custom.d.examples.linux/` (в т.ч. `10-keenetic-udp-fix`), но готовой инструкции и пакета для Keenetic нет.
-
-### Если не работает (Keenetic)
+#### Если не работает (Keenetic)
 
 - **`TUNNEL_IF not found`** — неверное имя интерфейса: `/opt/sbin/ip link show`. Штатный WireGuard-клиент может называть интерфейс не `wg0`.
 - **Витрина пустая / обрывается на ~16 КБ** — уменьшите `TUNNEL_MTU`/`MSS_TUNNEL` (1160/1120), перезапустите туннель и `/opt/etc/init.d/S99openpak-routing restart`.
@@ -385,9 +431,9 @@ WAIT_SEC=120
 
 ---
 
-## Linux-шлюз (systemd)
+### Туннельный вариант: Linux-шлюз (systemd)
 
-Если Switch ходит через отдельный ПК/мини-ПК с Debian/Ubuntu.
+Если Switch ходит через отдельный ПК/мини-ПК с Debian/Ubuntu. Для прямого маршрута без туннеля используйте [`zapret2/README.md`](zapret2/README.md).
 
 1. Установите `nftables`, `iproute2` и поднимите туннель `awg0` с `MTU = 1180` (как в шаге 3 OpenWrt; `Table = off` не обязателен, но скрипт рассчитан на отдельную таблицу `51820`).
 2. Скопируйте скрипт и сервис:
@@ -432,8 +478,6 @@ WAIT_SEC=120
 
    TCP и UDP к серверам OpenPak должны уходить в `awg0` (это нужно и для магазина, и для Pia-рукопожатия: ответы сервера на UDP `10025` приходят только через туннель). Игровой UDP к пирам и STUN-серверам (`1.1.1.1` и т.п.) должен идти в `enp3s0` (WAN) — без этого будет NAT D.
 
-   > В проверенной сети (Debian-шлюз, провайдер не блокирует UDP) ответы `nncs` на UDP `10025`/`10125` приходят и **напрямую**, поэтому туннель не обязателен. Для такого случая используйте [`zapret2/README.md`](zapret2/README.md): трафик Switch остаётся прямым, а DPI на TCP/443 обходится `zapret2`.
-
    Если шлюз и роутер подключены в один L2-сегмент (как в примере), скрипт не NAT-ит прямой трафик Switch — роутер NAT-ит его сам, без двойного NAT. После смены сетевых настроек проверьте, что на Switch NAT A или B, а не D. NAT D обычно значит, что игровой трафик попал в туннель: правила `PREF_BASE`/`PREF_UDP_BASE`/`PREF_DIRECT` (по умолчанию 40–45) должны иметь номер меньше авто-правил туннеля (`wg-quick`/`awg-quick` обычно ставят `lookup` около 48–49).
 
    Если `2618-0513` остаётся при NAT B у обоих игроков — проверьте, что UDP к серверам OpenPak идёт в `awg0` (см. выше), а P2P-пир доступен напрямую; при закрытом входящем UDP с обеих сторон поможет DMZ/проброс портов хотя бы на одном роутере.
@@ -442,7 +486,16 @@ WAIT_SEC=120
 
 ## Удаление
 
-OpenWrt:
+Прямой маршрут (`zapret2`):
+
+```sh
+systemctl disable --now zapret2
+rm -f /etc/systemd/system/zapret2.service
+systemctl daemon-reload
+# по желанию: rm -rf /opt/zapret2 /usr/local/sbin/update-openpak-hostlist.sh
+```
+
+OpenWrt (туннельный вариант):
 
 ```sh
 /etc/init.d/openpak-routing stop
@@ -451,14 +504,14 @@ rm -f /usr/share/openpak-routing/openpak-routing.sh /etc/init.d/openpak-routing 
       /etc/openpak-routing.conf /etc/hotplug.d/iface/99-openpak-routing
 ```
 
-Keenetic + Entware:
+Keenetic + Entware (туннельный вариант):
 
 ```sh
 /opt/etc/init.d/S99openpak-routing stop
 rm -f /opt/sbin/openpak-routing.sh /opt/etc/openpak-routing.conf /opt/etc/init.d/S99openpak-routing
 ```
 
-Linux:
+Linux (туннельный вариант):
 
 ```sh
 systemctl disable --now openpak-routing.service
@@ -472,6 +525,12 @@ systemctl daemon-reload
 openpak-switch-routing/
 ├── README.md
 ├── LICENSE
+├── zapret2/
+│   ├── README.md
+│   ├── zapret2-openpak.conf
+│   ├── update-openpak-hostlist.sh
+│   ├── openpak-hostlist.service
+│   └── openpak-hostlist.timer
 ├── openwrt/
 │   ├── openpak-routing.sh
 │   ├── openpak-routing.init
