@@ -99,6 +99,8 @@
 
 **Hostlist и свои хосты.** Список хостов лежит в репозитории: [`openpak-hosts.txt`](openpak-hosts.txt), одно имя на строку. Он собран из живого профиля OpenPak (`redirect.suffixes`, `redirect.exact`, ключи `redirect.overrides`) плюс диагностические имена. Чтобы добавить хосты, допишите их в `openpak-hosts.txt` и закоммитьте в `main` — Keenetic подтянет их при следующем ежедневном обновлении, а на шлюзе `zapret2/update-openpak-hostlist.sh` подхватит их автоматически (он читает профиль OpenPak). Запись `example.com` покрывает и все поддомены (`*.example.com`); для точечного хоста укажите полное имя. Обновить список на роутере сразу: `/opt/sbin/openpak-hostlist-update` (перезапускает службу, только если список изменился; `--no-restart` — без перезапуска). Скрипт качает список с `raw.githubusercontent.com`, при недоступности — с `cdn.jsdelivr.net`, затем с raw по закреплённому IP, и принимает только непустой файл с `openpak.org`. Включить или выключить ежедневный cron без переустановки: повторный запуск установщика с `HOSTLIST_UPDATE=1` или `HOSTLIST_UPDATE=0`.
 
+Пересобрать `openpak-hosts.txt` из живых данных OpenPak: `python3 tools/update-openpak-hosts.py` (или с `--check`, чтобы только проверить актуальность). Скрипт повторяет логику Switch Patcher: берёт `https://openpak.org/api/v1/network/ceiling` и `.../profile?platform=switch`, оставляет только имена внутри разрешённых семейств ceiling, разворачивает `suffixes` в покрывающие суффиксы и добавляет `exact`/`overrides`; `never`-имена не попадают в список.
+
 Проверка на роутере:
 
 ```sh
@@ -589,6 +591,8 @@ openpak-switch-routing/
 ├── README.md
 ├── LICENSE
 ├── openpak-hosts.txt
+├── tools/
+│   └── update-openpak-hosts.py
 ├── zapret2/
 │   ├── README.md
 │   ├── zapret2-openpak.conf
