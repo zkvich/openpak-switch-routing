@@ -1,10 +1,14 @@
 #!/bin/sh
 # OpenPak + Nintendo Switch policy routing for a Linux gateway (systemd).
 #
-# Proven variant used on Debian: all TCP from the Switch to OpenPak
+# Proven variant used on Debian: all TCP and UDP from the Switch to OpenPak
 # servers (store 443/22181, Pia 10025/33334/33335) goes through the tunnel
 # table; everything else (game P2P UDP, STUN, other games) goes directly
 # through the main table (WAN).
+#
+# This is the tunnel variant and is NOT used when running the direct zapret2
+# route (see zapret2/README.md): there the tunnel and this script are disabled
+# and all Switch traffic, including UDP to OpenPak, goes directly.
 #
 # Usage: openpak-routing.sh [start|stop]
 

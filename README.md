@@ -2,7 +2,7 @@
 
 Правила для роутера: трафик магазина и Pia-серверов OpenPak (TCP и UDP) идёт через туннель, весь остальной трафик (P2P игр, STUN, другие игры) — напрямую через провайдера.
 
-> **NAT type D и блокировка HTTPS OpenPak.** Туннельная схема ниже может давать NAT D (особенно через WARP/CGNAT). Если UDP до серверов OpenPak не заблокирован провайдером, используйте прямой маршрут без туннеля и `zapret2` для обхода DPI на TCP/443: см. [`zapret2/README.md`](zapret2/README.md).
+> **NAT type D и блокировка HTTPS OpenPak.** Туннельная схема ниже может давать NAT D (особенно через WARP/CGNAT). Если UDP до серверов OpenPak не заблокирован провайдером, используйте прямой маршрут без туннеля и `zapret2` для обхода DPI на TCP/443: см. [`zapret2/README.md`](zapret2/README.md). Готовый прямой вариант есть для Debian/systemd и OpenWrt (разделы ниже), для Keenetic — см. заметку в его разделе.
 
 ## Что понадобится
 
@@ -162,6 +162,17 @@ ip route get IP_ОПЕНПАК from 192.168.1.50 iif br-lan mark 0
 1. Шлюз Switch — этот роутер, DNS можно оставить прежний.
 2. Откройте OpenPak eShop: витрина должна загрузиться.
 3. Проверка сети Switch / онлайн-игра: NAT должен остаться B или A.
+
+### Прямой маршрут без туннеля (zapret2)
+
+Если провайдер не блокирует UDP до серверов OpenPak (`145.241.199.19`, `145.241.228.207`, порты `10025`/`10125`), туннель не нужен: шаги 1–9 выше не выполняйте. Весь трафик Switch идёт напрямую (NAT будет B/C, а не D), а DPI на TCP/443 обходится официальным [bol-van/zapret2](https://github.com/bol-van/zapret2) v1.0.9 — тем же способом, что описан в [`zapret2/README.md`](zapret2/README.md).
+
+1. Установите `zapret2` в `/opt/zapret2`. Готовых пакетов в фидах OpenWrt нет: соберите `nfqws2`, `mdig`, `ip2net` из SDK по `docs/compile/build_howto_openwrt.txt` из репозитория `zapret2` (результат — ipk/apk и бинарники в `/opt/zapret2/binaries/my`) либо возьмите `zapret2-v1.0.9.tar.gz` и бинарники под архитектуру роутера.
+2. Штатный init-скрипт OpenWrt лежит в `zapret2`: `init.d/openwrt/zapret2` → `/etc/init.d/zapret2`, `init.d/openwrt/90-zapret2` → `/etc/hotplug.d/iface/90-zapret2`.
+3. Возьмите `zapret2/zapret2-openpak.conf`, замените `IFACE_WAN=enp3s0` на имя WAN-устройства роутера (`ip route show default`) и допишите файл в конец `/opt/zapret2/config`.
+4. Заполните `/opt/zapret2/ipset/zapret-hosts-user.txt` списком хостов OpenPak (как в [`zapret2/README.md`](zapret2/README.md); готовый список можно скопировать с Debian-шлюза или обновлять по cron скриптом `zapret2/update-openpak-hostlist.sh`). `openpak-hostlist.service`/`.timer` — только для systemd.
+5. Отключите туннельную схему: `awg-quick down awg0` (или `wg-quick down wg0`), `/etc/init.d/openpak-routing disable`; flow offloading в фаерволе должен быть выключен.
+6. `chmod +x /etc/init.d/zapret2 /etc/hotplug.d/iface/90-zapret2 && /etc/init.d/zapret2 enable && /etc/init.d/zapret2 start`, затем проверьте `pgrep -af nfqws2` и `nft list table inet zapret2` — в правилах только TCP/443, UDP не перехватывается.
 
 ### Если не работает (OpenWrt)
 
@@ -353,6 +364,14 @@ WAIT_SEC=120
 ```sh
 /opt/etc/init.d/S99openpak-routing restart
 ```
+
+### Прямой маршрут без туннеля (zapret2)
+
+В Entware пакета `zapret2` нет (проверены фиды `mipselsf-k3.4` и `aarch64-k3.10`), поэтому на Keenetic варианты такие:
+
+- **Оставить туннельную схему** из этого раздела — она не менялась: через туннель идут только TCP и UDP к серверам OpenPak, остальной UDP (P2P, STUN) — напрямую. Если провайдер не блокирует UDP до Pia-серверов, можно попробовать убрать UDP из маркировки в `openpak-routing.sh` (оставить только `tcp`), но тогда ответы `nncs` на `10025`/`10125` пойдут напрямую и могут не приходить — проверяйте.
+- **Поставить отдельный Linux-шлюз** (mini-PC, Raspberry Pi, виртуальная машина с Debian) в качестве шлюза для Switch и настроить на нём прямой маршрут с `zapret2` по [`zapret2/README.md`](zapret2/README.md). На Keenetic при этом туннель и `openpak-routing` выключаются.
+- Собирать `zapret2` под Keenetic вручную из исходников: в репозитории есть примеры `init.d/custom.d.examples.linux/` (в т.ч. `10-keenetic-udp-fix`), но готовой инструкции и пакета для Keenetic нет.
 
 ### Если не работает (Keenetic)
 
