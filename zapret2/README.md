@@ -128,7 +128,7 @@ curl -4 -sS -m 12 -o /dev/null \
 ## Другие платформы
 
 - **OpenWrt 23.05+**: `zapret2` ставится из `/opt/zapret2` с init-скриптом `init.d/openwrt/zapret2` (бинарники под архитектуру роутера собираются через OpenWrt SDK по `docs/compile/build_howto_openwrt.txt` из репозитория `zapret2`; готового пакета в фидах нет). Пошагово — в разделе «Прямой маршрут без туннеля (zapret2)» корневого [`README.md`](../README.md).
-- **Keenetic + Entware**: официального пакета `zapret2` в Entware нет, но есть готовый установщик [necronicle/z2k](https://github.com/necronicle/z2k) (сборка `zapret2` v1.0.9 под Keenetic + веб-панель). Нужны Entware и компонент Keenetic «Модули ядра подсистемы Netfilter»; OpenPak-хосты добавляются в «Доп. домены». Пошагово — в разделе Keenetic корневого [`README.md`](../README.md). Альтернатива — отдельный Debian-шлюз с `zapret2` или туннельная схема.
+- **Keenetic + Entware**: готовый установщик [`keenetic/install-openpak-zapret2.sh`](../keenetic/install-openpak-zapret2.sh) — скачивает свежий релиз сборки [necronicle/zapret2-z2k](https://github.com/necronicle/zapret2-z2k) (официальный `zapret2` v1.0.9 с исправлениями под Keenetic), ставит его в `/opt/zapret2`, настраивает iptables + NFQUEUE на TCP/443, hostlist из [`openpak-hosts.txt`](../openpak-hosts.txt) и по желанию ежедневное обновление hostlist через cron. Нужны Entware и компонент Keenetic «Модули ядра подсистемы Netfilter». Пошагово — в разделе Keenetic корневого [`README.md`](../README.md). Альтернатива с веб-панелью — полный набор [necronicle/z2k](https://github.com/necronicle/z2k) (с нашим установщиком не совместим), либо отдельный Debian-шлюз с `zapret2`, либо туннельная схема.
 
 ## Диагностика
 

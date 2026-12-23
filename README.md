@@ -37,7 +37,7 @@
    /usr/local/sbin/update-openpak-hostlist.sh
    ```
 
-   Скрипт собирает ~98 хостов из живого профиля `https://openpak.org/api/v1/network/profile?platform=switch` в `/opt/zapret2/ipset/zapret-hosts-user.txt`. Для автообновления каждые 6 часов — `zapret2/openpak-hostlist.service` и `zapret2/openpak-hostlist.timer`.
+   Скрипт собирает ~98 хостов из живого профиля `https://openpak.org/api/v1/network/profile?platform=switch` в `/opt/zapret2/ipset/zapret-hosts-user.txt`. Для автообновления каждые 6 часов — `zapret2/openpak-hostlist.service` и `zapret2/openpak-hostlist.timer`. Готовая копия того же списка для ручной установки (её использует установщик Keenetic) — [`openpak-hosts.txt`](openpak-hosts.txt).
 4. Поставьте systemd-юнит из `/opt/zapret2/init.d/systemd/zapret2.service` и включите:
    `systemctl enable --now zapret2`.
 5. Отключите старые туннели и сервисы (их можно вернуть позже):
@@ -64,32 +64,63 @@
 
 ### Keenetic + Entware
 
-Да, на Keenetic прямой маршрут с `zapret2` тоже работает. В официальном Entware пакета нет (проверял фиды `mipselsf-k3.4` и `aarch64-k3.10`), но есть готовый установщик **z2k** — [necronicle/z2k](https://github.com/necronicle/z2k): сборка `zapret2` v1.0.9 под Keenetic, веб-панель и автоподбор стратегий. Это сторонний проект (не bol-van), но движок тот же — `nfqws2` из `zapret2`.
+На Keenetic прямой маршрут с `zapret2` тоже работает. Установщик [`keenetic/install-openpak-zapret2.sh`](keenetic/install-openpak-zapret2.sh) сам скачивает свежий релиз сборки [necronicle/zapret2-z2k](https://github.com/necronicle/zapret2-z2k) (официальный `zapret2` v1.0.9 с исправлениями под Keenetic; в официальном Entware пакета нет), распаковывает его в `/opt/zapret2`, настраивает iptables + NFQUEUE только на TCP/443 и ставит hostlist OpenPak из [`openpak-hosts.txt`](openpak-hosts.txt). В нашем репозитории скомпилированных бинарников нет — только скрипт установки.
 
 Что нужно на Keenetic:
 
-- Entware на USB-накопителе;
+- Entware на USB-накопителе (меню Keenetic → «Приложения» / OPKG) и SSH под root;
 - включённый компонент **«Модули ядра подсистемы Netfilter»** в веб-интерфейсе («Изменить набор компонентов»). Без него `nfqws2` не запустится. На части прошивок этот пункт появляется только после выбора «Протокол IPv6».
 
-Установка (в терминале Entware на роутере):
+Установка (в SSH-консоли роутера):
 
 ```sh
-opkg update && opkg install libcurl curl coreutils-sort grep gzip ipset iptables kmod_ndms xtables-addons_legacy openssl-util
-LD_BIND_NOW=1 curl --version   # должно напечатать версию; при ошибке: opkg --force-reinstall install libcurl curl
-{ /opt/bin/curl --resolve raw.githubusercontent.com:443:109.120.146.246 -fsSL https://raw.githubusercontent.com/necronicle/z2k/z2k-enhanced/z2k.sh || /opt/bin/curl -fsSL https://raw.githubusercontent.com/necronicle/z2k/z2k-enhanced/z2k.sh; } | sh
+/opt/bin/opkg update && /opt/bin/opkg install curl ca-bundle
+/opt/bin/curl -fsSL https://raw.githubusercontent.com/zkvich/openpak-switch-routing/main/keenetic/install-openpak-zapret2.sh | sh
 ```
 
-Дальше:
+Если `raw.githubusercontent.com` с роутера не открывается, используйте зеркало `https://cdn.jsdelivr.net/gh/zkvich/openpak-switch-routing@main/keenetic/install-openpak-zapret2.sh` или закрепите адрес: `/opt/bin/curl --resolve raw.githubusercontent.com:443:109.120.146.246 -fsSL https://raw.githubusercontent.com/zkvich/openpak-switch-routing/main/keenetic/install-openpak-zapret2.sh | sh`.
 
-1. В меню установщика поставьте веб-панель (`[P]` → `[1]`) и откройте `http://192.168.1.1:8088/` (IP своего Keenetic). Панель по умолчанию без пароля и доступна из LAN — при желании включите вход по учётным данным Keenetic.
-2. В панели откройте **«Доп. домены»** и добавьте хосты OpenPak из того же списка, что собирает `zapret2/update-openpak-hostlist.sh` (список `/opt/zapret2/ipset/zapret-hosts-user.txt` со шлюза или `redirect.suffixes`/`exact`/`overrides` из `https://openpak.org/api/v1/network/profile?platform=switch`): по одному домену на строку, без `http://` и `www.`. Добавить домен можно и из терминала командой `z2k media <домен>` (см. документацию z2k).
-3. `z2k` сам подберёт стратегию для TLS и закрепит её — для OpenPak обычно достаточно обычного `fake` с `tcp_md5` (как в нашем `zapret2-openpak.conf`). Если автоподбор не справился, стратегию можно выбрать/добавить в панели (раздел «Стратегии», см. `docs/strategies.md` в репозитории z2k).
-4. Туннель и `openpak-routing` на Keenetic при этом не нужны: весь трафик Switch идёт напрямую, UDP не перехватывается (NAT B/C вместо D).
+Установщик спросит, включить ли ежедневное обновление hostlist. Для неинтерактивного запуска задайте `HOSTLIST_UPDATE=1` (включить) или `HOSTLIST_UPDATE=0` (выключить) перед `sh`:
 
-Проверка: в панели z2k сервис запущен, на Switch открывается витрина eShop; NAT после проверки сети — B или C.
+```sh
+/opt/bin/curl -fsSL https://raw.githubusercontent.com/zkvich/openpak-switch-routing/main/keenetic/install-openpak-zapret2.sh | HOSTLIST_UPDATE=0 sh
+```
 
-- **Если UDP до серверов OpenPak провайдер режет** — остаётся туннельный вариант Keenetic из раздела ниже.
-- **Если не хотите ставить z2k на роутер** — можно поставить отдельный Linux-шлюз (Debian) по [`zapret2/README.md`](zapret2/README.md).
+Что делает установщик:
+
+1. Доустанавливает из Entware: `ca-bundle libcurl curl coreutils-sort grep gzip tar ipset iptables xtables-addons_legacy kmod_ndms openssl-util`, а для ежедневного обновления — `cron`.
+2. Узнаёт последний релиз `necronicle/zapret2-z2k` (GitHub API `releases/latest`, запасной путь — `releases.atom`), скачивает `zapret2-<тег>-openwrt-embedded.tar.gz` с готовыми бинарниками под все архитектуры Keenetic и выбирает нужные `nfqws2`/`mdig`/`ip2net` штатным `install_bin.sh`.
+3. Копирует движок в `/opt/zapret2` и пишет `/opt/zapret2/config` на основе `config.default` с настройками: `FWTYPE=iptables`, `MODE_FILTER=hostlist`, `NFQWS2_PORTS_TCP=443`, `NFQWS2_PORTS_UDP=`, `DISABLE_IPV6=1`, `FLOWOFFLOAD=donttouch`, `WS_USER=nobody`, `NFQWS2_OPT="--bind-fix4 --bind-fix6 --ipcache-hostname=1 --filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:repeats=1"`.
+4. Кладёт hostlist из `openpak-hosts.txt` в `/opt/zapret2/ipset/zapret-hosts-user.txt`.
+5. Ставит службу `/opt/etc/init.d/S99zapret2` (перед запуском подгружает модули ядра Netfilter — `xt_NFQUEUE`, `xt_connbytes`, `xt_multiport`, `xt_CONNMARK`, `xt_connmark`, `ip_set_*` — через `insmod`, потому что на Keenetic нет рабочего автозагрузчика модулей), хук NDM `/opt/etc/ndm/netfilter.d/000-zapret2.sh` (возвращает правила NFQUEUE, когда Keenetic пересобирает iptables при переподключении WAN или смене настроек) и скрипт обновления `/opt/sbin/openpak-hostlist-update`.
+6. Если обновление включено, добавляет в `/opt/etc/crontab` строку `17 4 * * * root /opt/sbin/openpak-hostlist-update >/dev/null 2>&1` и запускает cron.
+
+Повторный запуск установщика обновляет движок до последнего релиза и перезаписывает `config` и hostlist (строку cron не дублирует).
+
+**Hostlist и свои хосты.** Список хостов лежит в репозитории: [`openpak-hosts.txt`](openpak-hosts.txt), одно имя на строку. Он собран из живого профиля OpenPak (`redirect.suffixes`, `redirect.exact`, ключи `redirect.overrides`) плюс диагностические имена. Чтобы добавить хосты, допишите их в `openpak-hosts.txt` и закоммитьте в `main` — Keenetic подтянет их при следующем ежедневном обновлении, а на шлюзе `zapret2/update-openpak-hostlist.sh` подхватит их автоматически (он читает профиль OpenPak). Запись `example.com` покрывает и все поддомены (`*.example.com`); для точечного хоста укажите полное имя. Обновить список на роутере сразу: `/opt/sbin/openpak-hostlist-update` (перезапускает службу, только если список изменился; `--no-restart` — без перезапуска). Скрипт качает список с `raw.githubusercontent.com`, при недоступности — с `cdn.jsdelivr.net`, затем с raw по закреплённому IP, и принимает только непустой файл с `openpak.org`. Включить или выключить ежедневный cron без переустановки: повторный запуск установщика с `HOSTLIST_UPDATE=1` или `HOSTLIST_UPDATE=0`.
+
+Проверка на роутере:
+
+```sh
+/opt/etc/init.d/S99zapret2 status          # zapret2: running (pid ...), NFQUEUE rules: 3, hostlist: ... (N hosts)
+iptables -w -t mangle -S | grep NFQUEUE    # только -p tcp ... zport_tcp, UDP нет
+pgrep -af nfqws2                           # --filter-tcp=443 ... --filter-l7=tls --hostlist=...
+/opt/bin/curl -sS -m 15 -o /dev/null -w '%{http_code} %{size_download} bytes %{time_total}s\n' https://openpak.org/
+```
+
+Ожидается: служба запущена, в mangle три правила `NFQUEUE` (исходящие в `POSTROUTING`, входящие в `INPUT` и `FORWARD`) и ни одного UDP-правила, `openpak.org` отдаёт 200 и ~19 КБ за доли секунды. На Switch шлюз — `192.168.10.42`, после проверки сети NAT — B или C.
+
+**Если не работает (Keenetic):**
+
+- **`WARNING: kernel module ... is not available` или `nfqws2` не стартует** — не включён компонент «Модули ядра подсистемы Netfilter». Включите его (при необходимости сначала «Протокол IPv6»), перезагрузите роутер и выполните `/opt/etc/init.d/S99zapret2 restart`. Проверка: `lsmod | grep -E 'nfqueue|ip_set|xt_'` и `grep -E 'NFQUEUE|connbytes|multiport|CONNMARK' /proc/net/ip_tables_targets /proc/net/ip_tables_matches`.
+- **`iptables: No chain/target/match`** при старте — модули не подгрузились или используется встроенный iptables Keenetic вместо `/opt/sbin/iptables`; проверьте `PATH` и вывод `/opt/etc/init.d/S99zapret2 start`.
+- **`curl` из Entware не запускается (libcurl / `Illegal instruction`)** — `/opt/bin/opkg update && /opt/bin/opkg --force-reinstall install libcurl curl ca-bundle`.
+- **После переподключения WAN пропали правила NFQUEUE** — хук не сработал или потерял права: `ls -l /opt/etc/ndm/netfilter.d/000-zapret2.sh`, затем `table=mangle type=iptables /opt/etc/ndm/netfilter.d/000-zapret2.sh` и через 3–5 с `iptables -w -t mangle -S | grep NFQUEUE`. Хук восстанавливает правила только при запущенном `nfqws2`.
+- **Витрина пустая или зависает** — проверьте, что нужный домен есть в `/opt/zapret2/ipset/zapret-hosts-user.txt` (или покрыт суффиксом), обновите список `/opt/sbin/openpak-hostlist-update` и перезапустите `/opt/etc/init.d/S99zapret2 restart`.
+- **NAT D** — в очереди оказался UDP или трафик заворачивается в другой туннель/политику Keenetic. В `iptables -w -t mangle -S` не должно быть UDP-правил; туннельные схемы с этого роутера надо снять.
+- **Установщик отказывается ставиться** — на роутере уже стоит `z2k` или другой `/opt/etc/init.d/S99zapret2`. Удалите прежнюю установку, затем запустите установщик снова.
+
+Полный набор **z2k** ([necronicle/z2k](https://github.com/necronicle/z2k)) с веб-панелью и автоподбором стратегий — альтернатива, если нужна панель управления; ставится по инструкции проекта и с нашим установщиком не совместим. Если UDP до серверов OpenPak провайдер режет — остаётся туннельный вариант Keenetic из раздела ниже. Если не хотите ставить что-либо на роутер — можно поставить отдельный Linux-шлюз (Debian) по [`zapret2/README.md`](zapret2/README.md).
 
 ---
 
@@ -532,6 +563,17 @@ Keenetic + Entware (туннельный вариант):
 rm -f /opt/sbin/openpak-routing.sh /opt/etc/openpak-routing.conf /opt/etc/init.d/S99openpak-routing
 ```
 
+Keenetic + Entware (прямой маршрут, установщик `install-openpak-zapret2.sh`):
+
+```sh
+/opt/etc/init.d/S99zapret2 stop
+rm -f /opt/etc/init.d/S99zapret2 /opt/etc/ndm/netfilter.d/000-zapret2.sh \
+      /opt/sbin/openpak-hostlist-update
+sed -i '/openpak-hostlist-update/d' /opt/etc/crontab
+/opt/etc/init.d/S10cron restart 2>/dev/null || true
+rm -rf /opt/zapret2
+```
+
 Linux (туннельный вариант):
 
 ```sh
@@ -546,6 +588,7 @@ systemctl daemon-reload
 openpak-switch-routing/
 ├── README.md
 ├── LICENSE
+├── openpak-hosts.txt
 ├── zapret2/
 │   ├── README.md
 │   ├── zapret2-openpak.conf
@@ -558,6 +601,7 @@ openpak-switch-routing/
 │   ├── openpak-routing.conf
 │   └── 99-openpak-routing
 ├── keenetic/
+│   ├── install-openpak-zapret2.sh
 │   ├── openpak-routing.sh
 │   ├── openpak-routing.conf
 │   └── S99openpak-routing
