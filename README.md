@@ -64,11 +64,32 @@
 
 ### Keenetic + Entware
 
-В Entware пакета `zapret2` нет (проверены фиды `mipselsf-k3.4` и `aarch64-k3.10`), поэтому на Keenetic варианты такие:
+Да, на Keenetic прямой маршрут с `zapret2` тоже работает. В официальном Entware пакета нет (проверял фиды `mipselsf-k3.4` и `aarch64-k3.10`), но есть готовый установщик **z2k** — [necronicle/z2k](https://github.com/necronicle/z2k): сборка `zapret2` v1.0.9 под Keenetic, веб-панель и автоподбор стратегий. Это сторонний проект (не bol-van), но движок тот же — `nfqws2` из `zapret2`.
 
-- **Поставить отдельный Linux-шлюз** (mini-PC, Raspberry Pi, виртуальная машина с Debian) в качестве шлюза для Switch и настроить на нём прямой маршрут с `zapret2` по [`zapret2/README.md`](zapret2/README.md). На Keenetic при этом туннель и `openpak-routing` выключаются.
-- **Оставить туннельную схему** из раздела «Туннельный вариант: Keenetic + Entware» ниже: через туннель идут только TCP и UDP к серверам OpenPak, остальной UDP (P2P, STUN) — напрямую.
-- Собирать `zapret2` под Keenetic вручную из исходников: в репозитории `zapret2` есть примеры `init.d/custom.d.examples.linux/` (в т.ч. `10-keenetic-udp-fix`), но готовой инструкции и пакета для Keenetic нет.
+Что нужно на Keenetic:
+
+- Entware на USB-накопителе;
+- включённый компонент **«Модули ядра подсистемы Netfilter»** в веб-интерфейсе («Изменить набор компонентов»). Без него `nfqws2` не запустится. На части прошивок этот пункт появляется только после выбора «Протокол IPv6».
+
+Установка (в терминале Entware на роутере):
+
+```sh
+opkg update && opkg install libcurl curl coreutils-sort grep gzip ipset iptables kmod_ndms xtables-addons_legacy openssl-util
+LD_BIND_NOW=1 curl --version   # должно напечатать версию; при ошибке: opkg --force-reinstall install libcurl curl
+{ /opt/bin/curl --resolve raw.githubusercontent.com:443:109.120.146.246 -fsSL https://raw.githubusercontent.com/necronicle/z2k/z2k-enhanced/z2k.sh || /opt/bin/curl -fsSL https://raw.githubusercontent.com/necronicle/z2k/z2k-enhanced/z2k.sh; } | sh
+```
+
+Дальше:
+
+1. В меню установщика поставьте веб-панель (`[P]` → `[1]`) и откройте `http://192.168.1.1:8088/` (IP своего Keenetic). Панель по умолчанию без пароля и доступна из LAN — при желании включите вход по учётным данным Keenetic.
+2. В панели откройте **«Доп. домены»** и добавьте хосты OpenPak из того же списка, что собирает `zapret2/update-openpak-hostlist.sh` (список `/opt/zapret2/ipset/zapret-hosts-user.txt` со шлюза или `redirect.suffixes`/`exact`/`overrides` из `https://openpak.org/api/v1/network/profile?platform=switch`): по одному домену на строку, без `http://` и `www.`. Добавить домен можно и из терминала командой `z2k media <домен>` (см. документацию z2k).
+3. `z2k` сам подберёт стратегию для TLS и закрепит её — для OpenPak обычно достаточно обычного `fake` с `tcp_md5` (как в нашем `zapret2-openpak.conf`). Если автоподбор не справился, стратегию можно выбрать/добавить в панели (раздел «Стратегии», см. `docs/strategies.md` в репозитории z2k).
+4. Туннель и `openpak-routing` на Keenetic при этом не нужны: весь трафик Switch идёт напрямую, UDP не перехватывается (NAT B/C вместо D).
+
+Проверка: в панели z2k сервис запущен, на Switch открывается витрина eShop; NAT после проверки сети — B или C.
+
+- **Если UDP до серверов OpenPak провайдер режет** — остаётся туннельный вариант Keenetic из раздела ниже.
+- **Если не хотите ставить z2k на роутер** — можно поставить отдельный Linux-шлюз (Debian) по [`zapret2/README.md`](zapret2/README.md).
 
 ---
 

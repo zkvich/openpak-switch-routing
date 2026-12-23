@@ -128,7 +128,7 @@ curl -4 -sS -m 12 -o /dev/null \
 ## Другие платформы
 
 - **OpenWrt 23.05+**: `zapret2` ставится из `/opt/zapret2` с init-скриптом `init.d/openwrt/zapret2` (бинарники под архитектуру роутера собираются через OpenWrt SDK по `docs/compile/build_howto_openwrt.txt` из репозитория `zapret2`; готового пакета в фидах нет). Пошагово — в разделе «Прямой маршрут без туннеля (zapret2)» корневого [`README.md`](../README.md).
-- **Keenetic + Entware**: пакета `zapret2` в Entware нет. Либо остаётся туннельная схема, либо для Switch ставится отдельный Linux-шлюз (Debian) с `zapret2`, либо `zapret2` собирается под Keenetic вручную. Подробнее — в разделе Keenetic корневого [`README.md`](../README.md).
+- **Keenetic + Entware**: официального пакета `zapret2` в Entware нет, но есть готовый установщик [necronicle/z2k](https://github.com/necronicle/z2k) (сборка `zapret2` v1.0.9 под Keenetic + веб-панель). Нужны Entware и компонент Keenetic «Модули ядра подсистемы Netfilter»; OpenPak-хосты добавляются в «Доп. домены». Пошагово — в разделе Keenetic корневого [`README.md`](../README.md). Альтернатива — отдельный Debian-шлюз с `zapret2` или туннельная схема.
 
 ## Диагностика
 
