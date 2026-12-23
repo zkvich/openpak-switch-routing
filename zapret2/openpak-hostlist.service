@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh OpenPak hostlist for zapret2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/update-openpak-hostlist.sh
