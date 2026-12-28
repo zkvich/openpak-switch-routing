@@ -1,0 +1,16 @@
+[Unit]
+Description=OpenPak gateway forwarding/NAT/DNS for Nintendo Switch
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=SWITCH_IP=192.168.10.214
+Environment=WAN_IF=enp3s0
+Environment=DNS_IP=192.168.10.42
+ExecStart=/usr/local/sbin/openpak-gateway-nat.sh up
+ExecStop=/usr/local/sbin/openpak-gateway-nat.sh down
+
+[Install]
+WantedBy=multi-user.target

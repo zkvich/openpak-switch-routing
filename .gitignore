@@ -1,6 +1,10 @@
 # Third-party OpenPak source and binaries kept locally for reference only
 ishodniikod/
 
+# Local diagnostic helper with gateway credentials (use rsh.example.py as template)
+diagnostics/rsh.py
+diagnostics/__pycache__/
+
 # Private keys / real configs must never be committed
 *.conf
 !openwrt/openpak-routing.conf

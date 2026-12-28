@@ -2,7 +2,7 @@
 
 Репозиторий описывает два способа настроить роутер/шлюз для Nintendo Switch, чтобы работал OpenPak (eShop) и не ломался P2P/NAT.
 
-**Сейчас используется прямой маршрут + `zapret2`, без AmneziaWG/Xray/туннеля.** Весь трафик Switch идёт напрямую через обычный NAT роутера, а официальный [bol-van/zapret2](https://github.com/bol-van/zapret2) v1.0.9 обходит DPI провайдера только на TCP/443 для хостов OpenPak. UDP (STUN, P2P, `nncs` 10025/10125) не перехватывается и идёт напрямую, поэтому Switch получает **NAT B/C вместо D**.
+**Сейчас используется прямой маршрут + `zapret2`, без AmneziaWG/Xray/туннеля.** Весь трафик Switch идёт напрямую через обычный NAT роутера, а официальный [bol-van/zapret2](https://github.com/bol-van/zapret2) v1.0.9 обходит DPI провайдера только для TCP/443 (TLS) и UDP/443 (QUIC) из hostlist OpenPak. UDP `10025`/`10125` (`nncs`) только проходят через очередь без изменений, STUN и P2P идут напрямую, поэтому Switch получает **NAT B/C вместо D**.
 
 Второй способ — **туннельная схема** (AmneziaWG/WireGuard/WARP): TCP и UDP к серверам OpenPak заворачиваются в туннель, остальное идёт напрямую. Она нужна только там, где провайдер блокирует UDP до серверов OpenPak или ответы `nncs` напрямую не приходят; туннель (особенно WARP/CGNAT) может давать NAT D.
 
@@ -18,10 +18,11 @@
 Как это работает:
 
 - DPI провайдера режет TLS ClientHello к `openpak.org` и перенаправленным хостам OpenPak — HTTPS-ответы обрываются на ~14–16 КБ (витрина пустая или висит).
-- `zapret2` (`nfqws2` + nftables/NFQUEUE) подменяет только TCP/443 из hostlist:
-  `--filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:repeats=1`.
-- UDP не перехватывается: STUN, P2P и `nncs` (`10025`/`10125`) идут напрямую, поэтому NAT остаётся **B/C**, а не D.
-- DNS-редирект на шлюзе не нужен: Switch Patcher v0.4.1+ сам прописывает OpenPak-хосты в `/atmosphere/hosts` на консоли.
+- `zapret2` (`nfqws2` + nftables/NFQUEUE) подменяет TCP/443 и UDP/443 из hostlist OpenPak:
+  `--filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:repeats=1 --new`
+  и `--filter-udp=443 --filter-l7=quic <HOSTLIST> --payload=quic_initial --lua-desync=fake:blob=fake_default_quic:repeats=6`. Полный набор правил — в [`zapret2/zapret2-openpak.conf`](zapret2/zapret2-openpak.conf).
+- UDP `10025`/`10125` (`nncs`) только ставятся в очередь и пропускаются без изменений; STUN и P2P идут напрямую, поэтому NAT остаётся **B/C**, а не D. Desync-профиль для `nncs` не добавлять — ломает ответы.
+- Switch Patcher v0.4.1+ сам прописывает OpenPak-хосты в `/atmosphere/hosts` на консоли, но DNS-запросы Switch всё равно перехватываются на шлюзе: консоль ходит в том числе на недоступный `8.8.8.8`.
 - Шлюз для Switch — обычный локальный адрес (например `192.168.10.42`). Публичный IP VPS вписать в поле шлюза нельзя: шлюз должен быть в той же L2-сети, поэтому туннель (если он вообще нужен) поднимает сам шлюз/роутер, а не Switch.
 
 ### Linux-шлюз (Debian, systemd)
@@ -29,8 +30,13 @@
 Полная инструкция: [`zapret2/README.md`](zapret2/README.md), готовый конфиг: [`zapret2/zapret2-openpak.conf`](zapret2/zapret2-openpak.conf).
 
 1. Установите `zapret2` v1.0.9 из релиза [bol-van/zapret2](https://github.com/bol-van/zapret2) в `/opt/zapret2` (`sh install_bin.sh`).
-2. Допишите `zapret2/zapret2-openpak.conf` в конец `/opt/zapret2/config`; при необходимости поправьте `IFACE_WAN` (в примере `enp3s0`).
-3. Заполните hostlist:
+2. Допишите `zapret2/zapret2-openpak.conf` в конец `/opt/zapret2/config`; при необходимости поправьте `IFACE_WAN` (в примере `enp3s0`):
+
+   ```sh
+   cat zapret2/zapret2-openpak.conf >> /opt/zapret2/config
+   ```
+
+3. Заполните hostlist OpenPak:
 
    ```sh
    install -m 0755 zapret2/update-openpak-hostlist.sh /usr/local/sbin/update-openpak-hostlist.sh
@@ -40,7 +46,17 @@
    Скрипт собирает ~98 хостов из живого профиля `https://openpak.org/api/v1/network/profile?platform=switch` в `/opt/zapret2/ipset/zapret-hosts-user.txt`. Для автообновления каждые 6 часов — `zapret2/openpak-hostlist.service` и `zapret2/openpak-hostlist.timer`. Готовая копия того же списка для ручной установки (её использует установщик Keenetic) — [`openpak-hosts.txt`](openpak-hosts.txt).
 4. Поставьте systemd-юнит из `/opt/zapret2/init.d/systemd/zapret2.service` и включите:
    `systemctl enable --now zapret2`.
-5. Отключите старые туннели и сервисы (их можно вернуть позже):
+5. Включите шлюз для Switch: скрипт [`systemd/openpak-gateway-nat.sh`](systemd/openpak-gateway-nat.sh) и юнит [`systemd/openpak-gateway-nat.service`](systemd/openpak-gateway-nat.service). Он включает `ip_forward`, разрешает `FORWARD` и `MASQUERADE` только для `SWITCH_IP` (по умолчанию `192.168.10.214`), а DNS-запросы Switch (UDP/TCP 53, включая `8.8.8.8`) перенаправляет на dnsmasq шлюза `192.168.10.42:53`:
+
+   ```sh
+   cp systemd/openpak-gateway-nat.sh /usr/local/sbin/openpak-gateway-nat.sh
+   chmod +x /usr/local/sbin/openpak-gateway-nat.sh
+   cp systemd/openpak-gateway-nat.service /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now openpak-gateway-nat
+   ```
+
+6. Отключите старые туннели и сервисы (их можно вернуть позже):
 
    ```sh
    systemctl disable --now awg-quick@awg0 xray openpak-routing \
@@ -49,7 +65,7 @@
 
    В `ip rule show`, `iptables -t nat -S` и `nft list ruleset` не должно остаться правил, заворачивающих трафик Switch в `awg0`/прокси.
 
-Проверка: `pgrep -af nfqws2` — процесс с `--filter-tcp=443`; `nft list table inet zapret2` — только правила TCP/443, без UDP; `curl https://openpak.org/` отдаёт ~19 КБ за доли секунды; профиль OpenPak отвечает 200. На Switch шлюз — `192.168.10.42`, NAT после проверки сети — B или C.
+Проверка: `pgrep -af nfqws2` — процесс с правилами TCP/443 и UDP/443 для OpenPak; `nft list table inet zapret2` — очереди TCP/443 и UDP `{443,10025,10125}`; `curl https://openpak.org/` отдаёт ~19 КБ за доли секунды. На Switch шлюз — `192.168.10.42`, NAT после проверки сети — B или C. Подробнее — в [`zapret2/README.md`](zapret2/README.md).
 
 ### OpenWrt / GL.iNet
 
@@ -60,7 +76,7 @@
 3. Возьмите `zapret2/zapret2-openpak.conf`, замените `IFACE_WAN=enp3s0` на имя WAN-устройства роутера (`ip route show default`) и допишите файл в конец `/opt/zapret2/config`.
 4. Заполните `/opt/zapret2/ipset/zapret-hosts-user.txt` списком хостов OpenPak (как в [`zapret2/README.md`](zapret2/README.md); готовый список можно скопировать с Debian-шлюза или обновлять по cron скриптом `zapret2/update-openpak-hostlist.sh`). `openpak-hostlist.service`/`.timer` — только для systemd.
 5. Отключите туннельную схему: `awg-quick down awg0` (или `wg-quick down wg0`), `/etc/init.d/openpak-routing disable`; flow offloading в фаерволе должен быть выключен.
-6. Выполните `chmod +x /etc/init.d/zapret2 /etc/hotplug.d/iface/90-zapret2 && /etc/init.d/zapret2 enable && /etc/init.d/zapret2 start`, затем проверьте `pgrep -af nfqws2` и `nft list table inet zapret2` — в правилах только TCP/443, UDP не перехватывается.
+6. Выполните `chmod +x /etc/init.d/zapret2 /etc/hotplug.d/iface/90-zapret2 && /etc/init.d/zapret2 enable && /etc/init.d/zapret2 start`, затем проверьте `pgrep -af nfqws2` и `nft list table inet zapret2` — в правилах только TCP/443 и UDP `{443,10025,10125}`, без desync-правил для `nncs`.
 
 ### Keenetic + Entware
 
@@ -549,6 +565,14 @@ systemctl daemon-reload
 # по желанию: rm -rf /opt/zapret2 /usr/local/sbin/update-openpak-hostlist.sh
 ```
 
+Шлюз для Switch (`openpak-gateway-nat`):
+
+```sh
+systemctl disable --now openpak-gateway-nat
+rm -f /usr/local/sbin/openpak-gateway-nat.sh /etc/systemd/system/openpak-gateway-nat.service
+systemctl daemon-reload
+```
+
 OpenWrt (туннельный вариант):
 
 ```sh
@@ -609,7 +633,13 @@ openpak-switch-routing/
 │   ├── openpak-routing.sh
 │   ├── openpak-routing.conf
 │   └── S99openpak-routing
-└── systemd/
-    ├── openpak-routing.sh
-    └── openpak-routing.service
+├── systemd/
+│   ├── openpak-routing.sh
+│   ├── openpak-routing.service
+│   ├── openpak-gateway-nat.sh
+│   └── openpak-gateway-nat.service
+├── diagnostics/
+│   └── README.md
+└── docs/
+    └── WORKLOG.md
 ```
