@@ -1,0 +1,15 @@
+[Unit]
+Description=Rustendo backend core (sni-router, dauth, account, scsi, nncs)
+After=network-online.target rustendo-net.service
+Wants=network-online.target rustendo-net.service
+
+[Service]
+User=rustendo
+Group=rustendo
+EnvironmentFile=/opt/rustendo/rustendo.env
+ExecStart=/opt/rustendo/rustendo all
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

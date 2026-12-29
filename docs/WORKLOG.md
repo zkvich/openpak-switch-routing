@@ -934,3 +934,70 @@ python tools/update-openpak-hosts.py --check
 - Первая задача сейчас — получить реальные настройки сети Switch и восстановить его доступ к `192.168.10.42`/интернету.
 - Вторая — доделать/закоммитить `z2k/README.md`, создать troubleshooting или убрать битую ссылку, при необходимости описать `openpak-gateway-nat`.
 - Третья — проверить Keenetic-инсталлятор на реальном устройстве и разобраться с z2k/Pi Zero, если это остаётся актуальным.
+
+---
+
+## 10. Self-hosted Rustendo на шлюзе (2026-12-29)
+
+### Зачем
+
+Официальный клиент Borealis (`borealis.nro`, режим Rustendo) проверки сервисов проходит (все
+зелёные), но вход в аккаунт на официальном Rustendo заканчивался ошибкой Switch `2123-0011`.
+Прямой доступ к `188.40.72.254`/`188.40.72.239` с консоли нестабилен, поэтому бэкенд Rustendo
+поднят локально на шлюзе `192.168.10.42` из публичной сборки `Backend` (исходники лежат в
+`openpak-switch-routing/Backend-main/Backend-main`, в git не коммитятся).
+
+### Как устроено
+
+- Borealis в hosts консоли прописывает `188.40.72.254` (основной: sni-router, NEX, nncs1,
+  проверка соединения) и `188.40.72.239` (nncs2). Хосты на SD не менялись: шлюз сам делает DNAT
+  трафика Switch (`192.168.10.214`) с этих адресов на локальные адреса `.43`/`.44`.
+- На `enp3s0` добавлены адреса `192.168.10.43/32` (основной) и `192.168.10.44/32` (nat2), чтобы
+  не конфликтовать с nginx на `192.168.10.42:80/443` и Docker kiwix на `:8080`.
+- `rustendo all`: `sni-router` на `192.168.10.43:8443` (DNAT 443→8443), `dauth` 8001,
+  `account` 8002, `scsi` 8003, `nncs` на `192.168.10.43:10025` и `.44:10025`. Страница аккаунта
+  и `/internal/*` — `http://192.168.10.42:18080/`.
+- ACNH: `nex-auth` на `127.0.0.1:60000` (через sni-router), `nex-secure` на `:60001`
+  (`NEX_SECURE_URL` в тикете ведёт на `g2ee2e300-lp1.s.n.srv.nintendo.net:60001`), `datastore-api`
+  на `127.0.0.1:8004`. Для ACNH в `rustendo.env` заданы `NEX_GAME=acnh`, `NEX_SECURE_KEY`,
+  `NEX_ACCOUNT_URL=http://192.168.10.42:18080`, `NEX_SECURE_INTERNAL_URL=http://127.0.0.1:60081`,
+  `NNCS_LISTEN=192.168.10.43:10025,192.168.10.44:10025`.
+- Проверка соединения: `rustendo-conntest.py` на `:8088` отвечает `200` + `X-Organization:
+  Nintendo` (DNAT 80→8088). Сертификаты: `scripts/dev-certs.sh` → `/opt/rustendo/data/certs`
+  (Borealis отключает проверку CA патчами `exefs`/`nro_patches`, поэтому самоподписанный
+  сертификат подходит).
+
+### Сборка и установка на шлюзе
+
+- Rust установлен в `/opt/cargo` + `/opt/rustup` (`minimal`, stable); исходники в
+  `/opt/rustendo-src`; сборка `cargo build --release --locked` с `CARGO_BUILD_JOBS=2` (на 3.6 ГБ
+  RAM, помог swap), бинарник 26 МБ в `/opt/rustendo/rustendo`, sha256
+  `2fd7d30e0fdb7b96263dd5bba5ebee94aaaa909415de9ca0b3bb9e77f226523c`.
+- Пользователь `rustendo` (system, nologin), данные в `/opt/rustendo/data` (SQLite
+  `rustendo.db`, `signing_key.pem`, `certs/`), конфиг `/opt/rustendo/rustendo.env` (root:root
+  600, ключи сгенерированы `openssl rand -hex 32`).
+- Юниты: `rustendo-net` (адреса `.43`/`.44` + DNAT в `PREROUTING`, `RemainAfterExit`),
+  `rustendo-conntest`, `rustendo-all`, `rustendo-nex-auth`, `rustendo-nex-secure`,
+  `rustendo-datastore`; все включены в автозапуск.
+- Важно: для прямых подключений к `.43` используется DNAT `--to-destination .43:8443/8088`, а не
+  `REDIRECT` — `REDIRECT` подменяет адрес назначения на основной адрес интерфейса
+  (`192.168.10.42`), где 80/443 заняты nginx.
+
+### Проверено
+
+- Все 6 юнитов `active`/`enabled`; порты слушают `.43:8443`, `.42:18080`, `127.0.0.1:8001-8004`,
+  `127.0.0.1:60000`, `0.0.0.0:60001`, `0.0.0.0:8088`, UDP `.43/.44:10025`.
+- С LAN-ПК: `http://192.168.10.43/` → `200` + `X-Organization: Nintendo`;
+  `http://192.168.10.42:18080/` → `200` (форма входа/регистрации);
+  SNI `accounts.nintendo.com` → `.43:443` → `200`; `api.hac.lp1.acbaa...` → `404` (ожидаемо,
+  корень API); TLS-хендшейк к `.43:60001` с SNI `g2ee2e300-lp1...` — успешен; UDP-пробы nncs на
+  `.43:10025` и `.44:10025` возвращают 16-байтные ответы с адресами серверов `.43`/`.44`.
+- `nex-secure` после старта раз в 10 с успешно ходит в `/internal/blocks` на `:18080`.
+
+### Что дальше
+
+- Пользователю: открыть `http://192.168.10.42:18080/`, создать аккаунт Rustendo (логин 3–16,
+  пароль 8+), на Switch в Borealis (режим Rustendo) выполнить привязку аккаунта Nintendo этим
+  логином/паролем и проверить ACNH онлайн. При ошибке смотреть
+  `journalctl -u rustendo-all -u rustendo-nex-auth -u rustendo-nex-secure -u rustendo-datastore -f`.
+- В репозиторий добавлен каталог `rustendo/` (README, установщик, пример env, скрипты и юниты).

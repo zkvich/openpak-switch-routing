@@ -1,0 +1,13 @@
+[Unit]
+Description=Rustendo connection-test HTTP responder (port 8088)
+After=network-online.target rustendo-net.service
+Wants=rustendo-net.service
+
+[Service]
+User=rustendo
+Group=rustendo
+ExecStart=/usr/bin/python3 /opt/rustendo/conntest.py
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=Rustendo secondary LAN addresses and port redirects
+After=network-online.target
+Wants=network-online.target
+Before=rustendo-all.service rustendo-nex-auth.service rustendo-nex-secure.service rustendo-datastore.service rustendo-conntest.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=RUSTENDO_PRIMARY_IP=192.168.10.43
+Environment=RUSTENDO_NAT2_IP=192.168.10.44
+Environment=WAN_IF=enp3s0
+ExecStart=/usr/local/sbin/rustendo-net.sh up
+ExecStop=/usr/local/sbin/rustendo-net.sh down
+
+[Install]
+WantedBy=multi-user.target

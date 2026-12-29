@@ -2,7 +2,9 @@
 
 Репозиторий описывает два способа настроить роутер/шлюз для Nintendo Switch, чтобы работал OpenPak (eShop) и не ломался P2P/NAT.
 
-**Сейчас используется прямой маршрут + `zapret2`, без AmneziaWG/Xray/туннеля.** Весь трафик Switch идёт напрямую через обычный NAT роутера, а официальный [bol-van/zapret2](https://github.com/bol-van/zapret2) v1.0.9 обходит DPI провайдера только для TCP/443 (TLS) и UDP/443 (QUIC) из hostlist OpenPak. UDP `10025`/`10125` (`nncs`) только проходят через очередь без изменений, STUN и P2P идут напрямую, поэтому Switch получает **NAT B/C вместо D**.
+> **Актуальная схема (декабрь 2026): self-hosted Rustendo на шлюзе `192.168.10.42`.** Switch ходит через Borealis в режиме Rustendo, шлюз перехватывает адреса Rustendo и отдаёт их локальному бэкенду. OpenPak и `zapret2` на шлюзе сейчас отключены; разделы ниже оставлены как справочный материал. Установка и проверка: [`rustendo/README.md`](rustendo/README.md).
+
+**Исторически использовался прямой маршрут + `zapret2`, без AmneziaWG/Xray/туннеля.** Весь трафик Switch идёт напрямую через обычный NAT роутера, а официальный [bol-van/zapret2](https://github.com/bol-van/zapret2) v1.0.9 обходит DPI провайдера только для TCP/443 (TLS) и UDP/443 (QUIC) из hostlist OpenPak. UDP `10025`/`10125` (`nncs`) только проходят через очередь без изменений, STUN и P2P идут напрямую, поэтому Switch получает **NAT B/C вместо D**.
 
 Второй способ — **туннельная схема** (AmneziaWG/WireGuard/WARP): TCP и UDP к серверам OpenPak заворачиваются в туннель, остальное идёт напрямую. Она нужна только там, где провайдер блокирует UDP до серверов OpenPak или ответы `nncs` напрямую не приходят; туннель (особенно WARP/CGNAT) может давать NAT D.
 
@@ -638,6 +640,13 @@ openpak-switch-routing/
 │   ├── openpak-routing.service
 │   ├── openpak-gateway-nat.sh
 │   └── openpak-gateway-nat.service
+├── rustendo/
+│   ├── README.md
+│   ├── install-gateway.sh
+│   ├── rustendo.env.example
+│   ├── rustendo-net.sh
+│   ├── rustendo-conntest.py
+│   └── rustendo-*.service
 ├── diagnostics/
 │   └── README.md
 └── docs/

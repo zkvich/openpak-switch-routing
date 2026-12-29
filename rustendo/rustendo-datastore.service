@@ -1,0 +1,15 @@
+[Unit]
+Description=Rustendo datastore-api (ACNH API and NEX DataStore)
+After=network-online.target rustendo-net.service rustendo-all.service
+Wants=network-online.target rustendo-net.service
+
+[Service]
+User=rustendo
+Group=rustendo
+EnvironmentFile=/opt/rustendo/rustendo.env
+ExecStart=/opt/rustendo/rustendo datastore-api
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
