@@ -69,7 +69,9 @@ journalctl -u rustendo-all -u rustendo-nex-auth -u rustendo-nex-secure -u rusten
 ```
 
 Успешная привязка видна в логах как запросы `nalink`/`req` (accounts, baas, vermillion), вход в
-игру — как `sni: routed host=...` и `nex-auth`/`nex-secure`.
+игру — как `sni: routed host=...` и `nex-auth`/`nex-secure`. В локальной сборке вход BaaS
+дополнительно логируется строками `nalink: baas: login ok ...` или `nalink: baas: login refused ...`
+(диагностическая правка поверх upstream, см. `docs/WORKLOG.md`, раздел 10.1).
 
 ## Файлы
 
